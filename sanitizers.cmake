@@ -20,12 +20,13 @@
 #
 # Defines a build type that is otherwise like Debug (debug info, light
 # optimization) but instrumented with the given sanitizers, as a global
-# CMAKE_CXX_FLAGS_<NAME>/CMAKE_*_LINKER_FLAGS_<NAME> so every target --
+# CMAKE_{C,CXX}_FLAGS_<NAME>/CMAKE_*_LINKER_FLAGS_<NAME> so every target --
 # including fetched dependencies -- is built and linked the same way.
 # Kept separate from Debug, rather than always-on in it, because the
 # runtime and build-time cost (2-3x or more, depending on SANITIZERS)
 # isn't something every Debug build or test run should pay. Opt in with
-# -DCMAKE_BUILD_TYPE=<NAME>.
+# -DCMAKE_BUILD_TYPE=<NAME>. Call after project(), so that the compiler is
+# known.
 function(add_sanitized_build_type)
     cmake_parse_arguments(SANITIZE "RECOVER" "NAME;OPTIMIZATION" "SANITIZERS" ${ARGN})
 
@@ -40,38 +41,39 @@ function(add_sanitized_build_type)
     endif()
     list(JOIN SANITIZE_SANITIZERS "," SANITIZE_JOINED)
 
-    set(SANITIZE_CXX_FLAGS
+    set(SANITIZE_COMPILE_FLAGS
         "-g -O${SANITIZE_OPTIMIZATION} -fno-omit-frame-pointer -fsanitize=${SANITIZE_JOINED}")
     if(NOT SANITIZE_RECOVER)
-        string(APPEND SANITIZE_CXX_FLAGS " -fno-sanitize-recover=all")
+        string(APPEND SANITIZE_COMPILE_FLAGS " -fno-sanitize-recover=all")
     endif()
 
     string(TOUPPER "${SANITIZE_NAME}" SANITIZE_NAME_UPPER)
 
-    # GCC's instrumentation triggers false -Wmaybe-uninitialized positives
-    # inside the standard library, which would break -Werror builds.
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        string(APPEND SANITIZE_CXX_FLAGS " -Wno-maybe-uninitialized")
-    endif()
-
     # project() and enable_language() may already have cached these as empty
-    # strings, which a plain set(... CACHE) would leave in place. Fill only
-    # empty entries, so flags passed on the command line still win.
-    foreach(_SANITIZE_KIND CXX EXE_LINKER SHARED_LINKER)
+    # strings, which a plain set(... CACHE) would leave in place. Write an
+    # entry only if it is empty or still holds what was last written here, so
+    # changed arguments take effect and user-supplied flags still win.
+    foreach(_SANITIZE_KIND C CXX EXE_LINKER SHARED_LINKER MODULE_LINKER)
         set(_SANITIZE_VAR CMAKE_${_SANITIZE_KIND}_FLAGS_${SANITIZE_NAME_UPPER})
-        if("${${_SANITIZE_VAR}}" STREQUAL "")
-            if(_SANITIZE_KIND STREQUAL "CXX")
-                set(_SANITIZE_VALUE "${SANITIZE_CXX_FLAGS}")
-            else()
-                set(_SANITIZE_VALUE "-fsanitize=${SANITIZE_JOINED}")
+        if(_SANITIZE_KIND MATCHES "LINKER")
+            set(_SANITIZE_VALUE "-fsanitize=${SANITIZE_JOINED}")
+        else()
+            set(_SANITIZE_VALUE "${SANITIZE_COMPILE_FLAGS}")
+            # GCC's instrumentation triggers false -Wmaybe-uninitialized
+            # positives (seen in the C++ standard library), which would break
+            # -Werror builds.
+            if(CMAKE_${_SANITIZE_KIND}_COMPILER_ID STREQUAL "GNU")
+                string(APPEND _SANITIZE_VALUE " -Wno-maybe-uninitialized")
             endif()
+        endif()
+        if("${${_SANITIZE_VAR}}" STREQUAL ""
+           OR "${${_SANITIZE_VAR}}" STREQUAL "${_SANITIZE_LAST_${_SANITIZE_VAR}}")
             set(${_SANITIZE_VAR} "${_SANITIZE_VALUE}" CACHE STRING
                 "${_SANITIZE_KIND} flags used during ${SANITIZE_NAME} builds" FORCE)
+            set(_SANITIZE_LAST_${_SANITIZE_VAR} "${_SANITIZE_VALUE}" CACHE INTERNAL "")
         endif()
+        mark_as_advanced(${_SANITIZE_VAR})
     endforeach()
-    mark_as_advanced(CMAKE_CXX_FLAGS_${SANITIZE_NAME_UPPER}
-                     CMAKE_EXE_LINKER_FLAGS_${SANITIZE_NAME_UPPER}
-                     CMAKE_SHARED_LINKER_FLAGS_${SANITIZE_NAME_UPPER})
 
     get_property(_SANITIZE_IS_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
     if(_SANITIZE_IS_MULTI_CONFIG)
