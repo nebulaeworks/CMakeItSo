@@ -48,12 +48,27 @@ function(add_sanitized_build_type)
 
     string(TOUPPER "${SANITIZE_NAME}" SANITIZE_NAME_UPPER)
 
-    set(CMAKE_CXX_FLAGS_${SANITIZE_NAME_UPPER} "${SANITIZE_CXX_FLAGS}"
-        CACHE STRING "Flags used by the C++ compiler during ${SANITIZE_NAME} builds")
-    set(CMAKE_EXE_LINKER_FLAGS_${SANITIZE_NAME_UPPER} "-fsanitize=${SANITIZE_JOINED}"
-        CACHE STRING "Flags used by the linker during ${SANITIZE_NAME} builds")
-    set(CMAKE_SHARED_LINKER_FLAGS_${SANITIZE_NAME_UPPER} "-fsanitize=${SANITIZE_JOINED}"
-        CACHE STRING "Flags used by the linker for shared libraries during ${SANITIZE_NAME} builds")
+    # GCC's instrumentation triggers false -Wmaybe-uninitialized positives
+    # inside the standard library, which would break -Werror builds.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        string(APPEND SANITIZE_CXX_FLAGS " -Wno-maybe-uninitialized")
+    endif()
+
+    # project() and enable_language() may already have cached these as empty
+    # strings, which a plain set(... CACHE) would leave in place. Fill only
+    # empty entries, so flags passed on the command line still win.
+    foreach(_SANITIZE_KIND CXX EXE_LINKER SHARED_LINKER)
+        set(_SANITIZE_VAR CMAKE_${_SANITIZE_KIND}_FLAGS_${SANITIZE_NAME_UPPER})
+        if("${${_SANITIZE_VAR}}" STREQUAL "")
+            if(_SANITIZE_KIND STREQUAL "CXX")
+                set(_SANITIZE_VALUE "${SANITIZE_CXX_FLAGS}")
+            else()
+                set(_SANITIZE_VALUE "-fsanitize=${SANITIZE_JOINED}")
+            endif()
+            set(${_SANITIZE_VAR} "${_SANITIZE_VALUE}" CACHE STRING
+                "${_SANITIZE_KIND} flags used during ${SANITIZE_NAME} builds" FORCE)
+        endif()
+    endforeach()
     mark_as_advanced(CMAKE_CXX_FLAGS_${SANITIZE_NAME_UPPER}
                      CMAKE_EXE_LINKER_FLAGS_${SANITIZE_NAME_UPPER}
                      CMAKE_SHARED_LINKER_FLAGS_${SANITIZE_NAME_UPPER})
