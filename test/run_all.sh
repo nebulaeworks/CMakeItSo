@@ -20,3 +20,4 @@ done
 echo "$count fixture(s) passed"
 
 "$test_dir/test_conan_helper.sh"
+"$test_dir/test_find_or_fetch_conan.sh"

@@ -155,7 +155,14 @@ endmacro()
 #     [FOUND_VAR <var>]
 #     [RESULT <var>]
 #     [PRE_FETCH_OPTIONS <NAME=VALUE...>]
+#     [CONAN_NAME <name>]
 # )
+#
+# If conan can provide <conan name>/<version from GIT_TAG>, that is used (see
+# _find_or_fetch_try_conan() for when it is tried; -DCMAKEITSO_USE_CONAN=OFF
+# turns it off; it is not tried for a <Name> this build has already
+# fetched). CONAN_NAME overrides the conan name, which defaults to the
+# lowercased <Name>. Otherwise, or if conan fails:
 #
 # find_package(<Name> [<FIND_PACKAGE_VERSION>] QUIET) first; if that
 # doesn't find it, FetchContent_Declare() + FetchContent_MakeAvailable()
@@ -174,7 +181,7 @@ endmacro()
 # Defaults to <Name>_FOUND. FIND_PACKAGE_NAMES defaults to <Name>; set it
 # when the package's find_package() name differs from <Name>.
 #
-# RESULT, if given, is set to FOUND or FETCHED, for callers that need to
+# RESULT, if given, is set to CONAN, FOUND or FETCHED, for callers that need to
 # do something only on one path (e.g. relocating a fetched dependency's
 # own build outputs, which shouldn't happen to a system-found one).
 #
@@ -184,9 +191,10 @@ endmacro()
 # tests/docs/examples behind option()s that must be set before its
 # CMakeLists.txt runs. Values are cached as STRING; CMake's if() treats
 # ON/OFF/TRUE/FALSE the same regardless of a cache entry's declared type,
-# so this works for boolean options too.
+# so this works for boolean options too. They cannot be applied to a conan
+# binary, just as they aren't to a system package.
 function(find_or_fetch NAME)
-    cmake_parse_arguments(ARGS "" "GIT_REPOSITORY;GIT_TAG;FIND_PACKAGE_VERSION;FOUND_VAR;RESULT" "FIND_PACKAGE_NAMES;PRE_FETCH_OPTIONS" ${ARGN})
+    cmake_parse_arguments(ARGS "" "GIT_REPOSITORY;GIT_TAG;FIND_PACKAGE_VERSION;FOUND_VAR;RESULT;CONAN_NAME" "FIND_PACKAGE_NAMES;PRE_FETCH_OPTIONS" ${ARGN})
 
     if(NOT ARGS_FIND_PACKAGE_NAMES)
         set(ARGS_FIND_PACKAGE_NAMES ${NAME})
@@ -195,30 +203,56 @@ function(find_or_fetch NAME)
         set(ARGS_FOUND_VAR ${NAME}_FOUND)
     endif()
 
-    # Deliberately excludes CMake's user/system package registries
-    # (~/.cmake/packages and the system equivalent). A fetched dependency
-    # that calls export(PACKAGE ...) in its own CMakeLists.txt (RapidJSON
-    # does) registers its *build tree* there -- so a later, unrelated
-    # configure (even of a different project) can "find" a stale pointer
-    # into a previous fetch's build directory instead of either a real
-    # system install or a clean new fetch. CMAKE_EXPORT_NO_PACKAGE_REGISTRY
-    # inside _fetch_dependency_impl stops that from happening for whatever
-    # this call fetches.
-    find_package(${NAME} ${ARGS_FIND_PACKAGE_VERSION} QUIET
-        NO_CMAKE_PACKAGE_REGISTRY NO_CMAKE_SYSTEM_PACKAGE_REGISTRY)
-    if(${ARGS_FOUND_VAR})
-        message(STATUS "${NAME}: Available")
-        set(_FIND_OR_FETCH_RESULT FOUND)
-    else()
-        _fetch_dependency_impl(${NAME}
-            GIT_REPOSITORY ${ARGS_GIT_REPOSITORY}
+    set(_FIND_OR_FETCH_CONAN_ARGS)
+    if(ARGS_CONAN_NAME)
+        list(APPEND _FIND_OR_FETCH_CONAN_ARGS CONAN_NAME ${ARGS_CONAN_NAME})
+    endif()
+    if(ARGS_FIND_PACKAGE_VERSION)
+        list(APPEND _FIND_OR_FETCH_CONAN_ARGS FIND_PACKAGE_VERSION ${ARGS_FIND_PACKAGE_VERSION})
+    endif()
+    # Once something in this build has fetched <Name>, find_package() is
+    # redirected to that copy, so conan has nothing to add.
+    FetchContent_GetProperties(${NAME} POPULATED _FIND_OR_FETCH_POPULATED)
+    set(_FIND_OR_FETCH_FROM_CONAN FALSE)
+    if(NOT _FIND_OR_FETCH_POPULATED)
+        _find_or_fetch_try_conan(${NAME}
             GIT_TAG ${ARGS_GIT_TAG}
-            PRE_FETCH_OPTIONS ${ARGS_PRE_FETCH_OPTIONS}
-            EXTRA_DECLARE_ARGS
-                FIND_PACKAGE_ARGS ${ARGS_FIND_PACKAGE_VERSION} NAMES ${ARGS_FIND_PACKAGE_NAMES}
-                    NO_CMAKE_PACKAGE_REGISTRY NO_CMAKE_SYSTEM_PACKAGE_REGISTRY
+            RESULT _FIND_OR_FETCH_FROM_CONAN
+            ${_FIND_OR_FETCH_CONAN_ARGS}
         )
-        set(_FIND_OR_FETCH_RESULT FETCHED)
+    endif()
+
+    if(_FIND_OR_FETCH_FROM_CONAN)
+        set(${ARGS_FOUND_VAR} TRUE)
+        set(_FIND_OR_FETCH_RESULT CONAN)
+        # For include()ing the package's modules, e.g. Catch.
+        set(CMAKE_MODULE_PATH "${CMAKE_MODULE_PATH}" PARENT_SCOPE)
+    else()
+        # Deliberately excludes CMake's user/system package registries
+        # (~/.cmake/packages and the system equivalent). A fetched dependency
+        # that calls export(PACKAGE ...) in its own CMakeLists.txt (RapidJSON
+        # does) registers its *build tree* there -- so a later, unrelated
+        # configure (even of a different project) can "find" a stale pointer
+        # into a previous fetch's build directory instead of either a real
+        # system install or a clean new fetch. CMAKE_EXPORT_NO_PACKAGE_REGISTRY
+        # inside _fetch_dependency_impl stops that from happening for whatever
+        # this call fetches.
+        find_package(${NAME} ${ARGS_FIND_PACKAGE_VERSION} QUIET
+            NO_CMAKE_PACKAGE_REGISTRY NO_CMAKE_SYSTEM_PACKAGE_REGISTRY)
+        if(${ARGS_FOUND_VAR})
+            message(STATUS "${NAME}: Available")
+            set(_FIND_OR_FETCH_RESULT FOUND)
+        else()
+            _fetch_dependency_impl(${NAME}
+                GIT_REPOSITORY ${ARGS_GIT_REPOSITORY}
+                GIT_TAG ${ARGS_GIT_TAG}
+                PRE_FETCH_OPTIONS ${ARGS_PRE_FETCH_OPTIONS}
+                EXTRA_DECLARE_ARGS
+                    FIND_PACKAGE_ARGS ${ARGS_FIND_PACKAGE_VERSION} NAMES ${ARGS_FIND_PACKAGE_NAMES}
+                        NO_CMAKE_PACKAGE_REGISTRY NO_CMAKE_SYSTEM_PACKAGE_REGISTRY
+            )
+            set(_FIND_OR_FETCH_RESULT FETCHED)
+        endif()
     endif()
 
     # find_package()/FetchContent_MakeAvailable() set these as plain
