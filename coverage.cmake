@@ -16,7 +16,9 @@ endfunction()
 #
 # Always defines a `coverage` target. It produces a gcovr report into
 # OUTPUT_DIR when instrumentation is enabled, and otherwise reports why
-# not and exits non-zero.
+# not and exits non-zero. Besides the HTML report it writes
+# OUTPUT_DIR/coverage.json, gcovr's JSON report, which `doxythings explore
+# --coverage` reads.
 function(add_coverage_target)
     cmake_parse_arguments(COV "" "OUTPUT_DIR" "TESTS;TARGETS;SOURCE_DIRS;DEFAULT_ON_BUILD_TYPES" ${ARGN})
     if(NOT COV_OUTPUT_DIR)
@@ -80,6 +82,7 @@ function(add_coverage_target)
                 # rather than failing the report.
                 --gcov-ignore-parse-errors negative_hits.warn
                 --html-details ${COVERAGE_DIR}/index.html
+                --json ${COVERAGE_DIR}/coverage.json
                 --print-summary
         WORKING_DIRECTORY ${PROJECT_BINARY_DIR}
         COMMENT "Generating coverage report"
