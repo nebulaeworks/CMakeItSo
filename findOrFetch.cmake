@@ -1,5 +1,110 @@
 include(FetchContent)
 
+option(CMAKEITSO_USE_CONAN "Try conan before find_package()/FetchContent" ON)
+
+# _find_or_fetch_try_conan(<Name>
+#     GIT_TAG <tag>
+#     RESULT <var>
+#     [CONAN_NAME <name>]
+#     [FIND_PACKAGE_VERSION <v>]
+# )
+#
+# Installs <conan name>/<version> with conan and find_package()s it from the
+# generated CMakeDeps files. The conan name defaults to the lowercased
+# <Name>; the version is <tag> without its leading "v". Sets <var> to TRUE on
+# success, along with <Name>_FOUND and CMAKE_MODULE_PATH (which conan extends
+# so that modules such as Catch can be include()d), and otherwise to FALSE.
+# Never raises an error.
+#
+# Skipped when CMAKEITSO_USE_CONAN is off, conan isn't on PATH, the generator
+# is multi-config, CMAKE_BUILD_TYPE is empty (the generated files would stop
+# the configure) or <tag> doesn't look like a version. Never builds from
+# source: a missing prebuilt binary is just a failure.
+function(_find_or_fetch_try_conan NAME)
+    cmake_parse_arguments(ARGS "" "GIT_TAG;CONAN_NAME;FIND_PACKAGE_VERSION;RESULT" "" ${ARGN})
+    set(${ARGS_RESULT} FALSE PARENT_SCOPE)
+
+    # A <Name>_DIR cached by an earlier conan run would otherwise win over
+    # whatever this configure decides, including not using conan at all.
+    string(FIND "${${NAME}_DIR}" "${CMAKE_BINARY_DIR}/_conan/" _POSITION)
+    if(_POSITION EQUAL 0)
+        unset(${NAME}_DIR CACHE)
+    endif()
+
+    get_property(_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if(NOT CMAKEITSO_USE_CONAN OR _MULTI_CONFIG OR "${CMAKE_BUILD_TYPE}" STREQUAL "")
+        return()
+    endif()
+    if(NOT "${ARGS_GIT_TAG}" MATCHES "^v?([0-9]+(\\.[0-9]+)+)$")
+        return()
+    endif()
+    set(_VERSION "${CMAKE_MATCH_1}")
+
+    find_program(CMAKEITSO_CONAN_EXECUTABLE conan)
+    if(NOT CMAKEITSO_CONAN_EXECUTABLE)
+        return()
+    endif()
+
+    if(ARGS_CONAN_NAME)
+        set(_CONAN_NAME "${ARGS_CONAN_NAME}")
+    else()
+        string(TOLOWER "${NAME}" _CONAN_NAME)
+    endif()
+    set(_REFERENCE "${_CONAN_NAME}/${_VERSION}")
+    set(_OUTPUT_DIR "${CMAKE_BINARY_DIR}/_conan/${_CONAN_NAME}")
+
+    set(_SETTINGS -s "build_type=${CMAKE_BUILD_TYPE}")
+    foreach(_LANGUAGE CXX C)
+        set(_ID "${CMAKE_${_LANGUAGE}_COMPILER_ID}")
+        string(REGEX MATCH "^[0-9]+" _MAJOR "${CMAKE_${_LANGUAGE}_COMPILER_VERSION}")
+        if(_ID STREQUAL "GNU")
+            set(_COMPILER gcc)
+        elseif(_ID STREQUAL "Clang")
+            set(_COMPILER clang)
+        elseif(_ID STREQUAL "AppleClang")
+            set(_COMPILER apple-clang)
+        elseif(_ID STREQUAL "MSVC")
+            # conan numbers msvc by toolset: 19.38 is "193".
+            set(_COMPILER msvc)
+            string(REGEX REPLACE "^([0-9]+)\\.([0-9]).*" "\\1\\2" _MAJOR
+                "${CMAKE_${_LANGUAGE}_COMPILER_VERSION}")
+        else()
+            continue()
+        endif()
+        list(APPEND _SETTINGS -s "compiler=${_COMPILER}" -s "compiler.version=${_MAJOR}")
+        break()
+    endforeach()
+
+    execute_process(
+        COMMAND "${CMAKEITSO_CONAN_EXECUTABLE}" install "--requires=${_REFERENCE}"
+            -g CMakeDeps "--output-folder=${_OUTPUT_DIR}" ${_SETTINGS}
+        RESULT_VARIABLE _EXIT_CODE
+        OUTPUT_QUIET
+        ERROR_QUIET
+    )
+    if(NOT _EXIT_CODE STREQUAL "0")
+        message(STATUS "${NAME}: conan could not provide ${_REFERENCE}")
+        return()
+    endif()
+
+    # CMAKE_PREFIX_PATH is for the package's own dependencies; PATHS and
+    # NO_DEFAULT_PATH make sure the package itself is conan's.
+    list(PREPEND CMAKE_PREFIX_PATH "${_OUTPUT_DIR}")
+    unset(${NAME}_DIR CACHE)
+    find_package(${NAME} ${ARGS_FIND_PACKAGE_VERSION} CONFIG QUIET
+        PATHS "${_OUTPUT_DIR}" NO_DEFAULT_PATH)
+    if(NOT ${NAME}_FOUND)
+        unset(${NAME}_DIR CACHE)
+        message(STATUS "${NAME}: ${_REFERENCE} installed by conan but not found")
+        return()
+    endif()
+
+    message(STATUS "${NAME}: Provided by conan (${_REFERENCE})")
+    set(${NAME}_FOUND TRUE PARENT_SCOPE)
+    set(CMAKE_MODULE_PATH "${CMAKE_MODULE_PATH}" PARENT_SCOPE)
+    set(${ARGS_RESULT} TRUE PARENT_SCOPE)
+endfunction()
+
 # _fetch_dependency_impl(<Name>
 #     GIT_REPOSITORY <url>
 #     GIT_TAG <tag>

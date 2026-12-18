@@ -1,7 +1,8 @@
 #!/bin/sh
 # Fake conan. Appends its arguments to $FAKE_CONAN_LOG. For `install`,
 # $FAKE_CONAN_MODE selects the outcome:
-#   ok       write <name>-config.cmake into the output folder (default: cwd)
+#   ok       write <name>-config.cmake and its version file into the output
+#            folder (default: cwd)
 #   fail     conan itself errors
 #   missing  no prebuilt binary for the requested reference
 if [ -n "$FAKE_CONAN_LOG" ]; then
@@ -19,9 +20,10 @@ esac
 
 out=.
 name=
+version=
 while [ $# -gt 0 ]; do
     case "$1" in
-        --requires=*) name=${1#--requires=}; name=${name%%/*} ;;
+        --requires=*) ref=${1#--requires=}; name=${ref%%/*}; version=${ref#*/} ;;
         --output-folder=*) out=${1#--output-folder=} ;;
         -of=*) out=${1#-of=} ;;
         --output-folder|-of) out=$2; shift ;;
@@ -35,3 +37,9 @@ fi
 
 mkdir -p "$out"
 echo "set(${name}_FROM_FAKE_CONAN TRUE)" > "$out/${name}-config.cmake"
+cat > "$out/${name}-config-version.cmake" <<VERSION
+set(PACKAGE_VERSION "$version")
+if(NOT PACKAGE_VERSION VERSION_LESS PACKAGE_FIND_VERSION)
+    set(PACKAGE_VERSION_COMPATIBLE TRUE)
+endif()
+VERSION

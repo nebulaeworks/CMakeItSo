@@ -18,3 +18,5 @@ for fixture in "$test_dir"/fixtures/*/; do
     count=$((count + 1))
 done
 echo "$count fixture(s) passed"
+
+"$test_dir/test_conan_helper.sh"
