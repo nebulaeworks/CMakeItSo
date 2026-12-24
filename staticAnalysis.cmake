@@ -1,0 +1,317 @@
+include(styleEnforce)
+
+set(_ANALYSIS_RUNNER "${CMAKE_CURRENT_LIST_DIR}/staticAnalysisRun.cmake")
+
+# Defines the targets so that they report REASON and exit non-zero.
+function(_add_static_analysis_stubs REASON)
+    foreach(TARGET check-quick check-full metrics)
+        add_custom_target(${TARGET}
+            COMMAND ${CMAKE_COMMAND} -E echo "${REASON}"
+            COMMAND ${CMAKE_COMMAND} -E false
+            VERBATIM)
+    endforeach()
+endfunction()
+
+# Adds a check of one source file and appends its result file to OUT_VAR.
+# Checks marked COMPILED run again when any header the source includes
+# changes, and the others only when the source itself does.
+function(_add_file_check OUT_VAR CHECK TOOL SOURCE)
+    cmake_parse_arguments(FILE "COMPILED" "CONFIG" "" ${ARGN})
+    file(RELATIVE_PATH REL_SOURCE "${PROJECT_SOURCE_DIR}" "${SOURCE}")
+    set(RESULT "${PROJECT_BINARY_DIR}/static-analysis/${CHECK}/${REL_SOURCE}.txt")
+
+    set(DEPENDENCIES "${SOURCE}" "${_ANALYSIS_RUNNER}" ${FILE_CONFIG})
+    set(DEPFILE_ARGS)
+    if(FILE_COMPILED)
+        list(APPEND DEPENDENCIES "${PROJECT_BINARY_DIR}/compile_commands.json")
+        set(DEPFILE_ARGS DEPFILE "${RESULT}.d")
+    endif()
+
+    add_custom_command(OUTPUT "${RESULT}"
+        COMMAND ${CMAKE_COMMAND}
+                -DCHECK=${CHECK}
+                -DTOOL=${TOOL}
+                -DSOURCE=${SOURCE}
+                -DRESULT=${RESULT}
+                -DCONFIG=${FILE_CONFIG}
+                -DBUILD_DIR=${PROJECT_BINARY_DIR}
+                -P ${_ANALYSIS_RUNNER}
+        DEPENDS ${DEPENDENCIES}
+        ${DEPFILE_ARGS}
+        COMMENT "Checking ${REL_SOURCE} (${CHECK})"
+        VERBATIM)
+    set(${OUT_VAR} ${${OUT_VAR}} "${RESULT}" PARENT_SCOPE)
+endfunction()
+
+# add_static_analysis(
+#     SOURCE_DIRS <dirs...>
+#     [FULL_SOURCE_DIRS <dirs...>]
+#     [FLAWFINDER_DIRS <dirs...>]
+#     [CONFIG_DIR <dir>]
+#     [SANITIZED_ARGS <args...>]
+# )
+#   SOURCE_DIRS       project-relative directories that both targets check
+#   FULL_SOURCE_DIRS  directories that only check-full analyses, such as tests
+#                     (check-quick still checks their formatting)
+#   FLAWFINDER_DIRS   directories to check with Flawfinder. It matches names
+#                     rather than analysing code, so it suits C that handles
+#                     untrusted data better than C++
+#   CONFIG_DIR        where the tools' settings are (default: conf)
+#   SANITIZED_ARGS    extra arguments for configuring the sanitized build,
+#                     e.g. -DCMAKE_CXX_COMPILER=clang++
+#
+# Defines two targets, which list every finding and exit non-zero if there are
+# any, and one that only prints:
+#
+#   check-quick  for use between edits: formatting, the compiler's warnings
+#                for C (with -fanalyzer if it is GCC), clang-tidy without the
+#                Clang static analyzer, Cppcheck, Flawfinder, and source files
+#                that depend on each other in a loop
+#   check-full   the same with the Clang static analyzer added, on
+#                FULL_SOURCE_DIRS as well, then a sanitized build and its tests
+#   metrics      the most complex and longest functions, those with the most
+#                parameters, and which source files use which
+#
+# Both checks end with the highest of each metric. To limit them, turn on
+# clang-tidy's readability-function-cognitive-complexity and
+# readability-function-size. The limits don't apply to FULL_SOURCE_DIRS, as a
+# test is often one long scenario.
+#
+# Which files use which comes from the symbols in C, and from the #include
+# lines in C++, where a source and the header of the same name count as one
+# file. Files belong together if their paths only differ after /src/ or
+# /include/.
+#
+# The check script next to this file runs either check and prints only what
+# needs attention: `cmake/check quick`, if this directory is <project>/cmake.
+#
+# Warnings about code outside the project or in the build directory, such as
+# dependencies' headers, are counted but not shown, unless they mention the
+# project's code. <build>/static-analysis/<quick|full>-report.txt lists them.
+#
+# Each file's findings are kept, so only files affected by an edit are checked
+# again. Generators that build one file at a time, such as Unix Makefiles,
+# need `cmake --build <dir> --parallel` to run the checks side by side.
+#
+# Exceptions go in CONFIG_DIR rather than in comments in the code. Every file
+# is optional; reconfigure after adding one:
+#
+#   clang-tidy                 clang-tidy's settings, as in a .clang-tidy file
+#   cppcheck-suppressions.txt  Cppcheck's --suppressions-list
+#   flawfinder-reviewed.txt    reviewed Flawfinder hits, one on each line:
+#
+#       # Why this one is safe.
+#       <path> | <function> | <the line of code>
+#
+#     A path may end in *, and the code may be just *. Editing the line of
+#     code brings the hit back, and an entry that matches nothing is itself a
+#     finding.
+#
+# Call it after the targets are defined and add_sanitized_build_type() has
+# been called. It needs CMAKE_EXPORT_COMPILE_COMMANDS to be ON.
+function(add_static_analysis)
+    cmake_parse_arguments(ANALYSIS "" "CONFIG_DIR"
+        "SOURCE_DIRS;FULL_SOURCE_DIRS;FLAWFINDER_DIRS;SANITIZED_ARGS" ${ARGN})
+    if(NOT ANALYSIS_CONFIG_DIR)
+        set(ANALYSIS_CONFIG_DIR conf)
+    endif()
+    get_filename_component(CONFIG_DIR "${ANALYSIS_CONFIG_DIR}" ABSOLUTE
+        BASE_DIR "${PROJECT_SOURCE_DIR}")
+
+    if(NOT CMAKE_EXPORT_COMPILE_COMMANDS)
+        message(FATAL_ERROR "add_static_analysis() needs CMAKE_EXPORT_COMPILE_COMMANDS to be ON")
+    endif()
+
+    find_program(CLANG_TIDY_EXECUTABLE clang-tidy)
+    find_program(CPPCHECK_EXECUTABLE cppcheck)
+    set(MISSING_TOOLS)
+    if(NOT CLANG_TIDY_EXECUTABLE)
+        list(APPEND MISSING_TOOLS clang-tidy)
+    endif()
+    if(NOT CPPCHECK_EXECUTABLE)
+        list(APPEND MISSING_TOOLS cppcheck)
+    endif()
+    if(ANALYSIS_FLAWFINDER_DIRS)
+        find_program(FLAWFINDER_EXECUTABLE flawfinder)
+        if(NOT FLAWFINDER_EXECUTABLE)
+            list(APPEND MISSING_TOOLS flawfinder)
+        endif()
+    endif()
+    if(MISSING_TOOLS)
+        list(JOIN MISSING_TOOLS ", " MISSING_TOOLS)
+        _add_static_analysis_stubs("Static analysis needs these tools: ${MISSING_TOOLS}. Install them and reconfigure.")
+        return()
+    endif()
+
+    set(TIDY_CONFIG)
+    if(EXISTS "${CONFIG_DIR}/clang-tidy")
+        set(TIDY_CONFIG CONFIG "${CONFIG_DIR}/clang-tidy")
+    endif()
+
+    set(SHARED_RESULTS)
+    set(QUICK_RESULTS)
+    set(FULL_RESULTS)
+    set(METRICS_RESULTS)
+    set(CHECKED_FILES)
+    foreach(DIR IN LISTS ANALYSIS_SOURCE_DIRS ANALYSIS_FULL_SOURCE_DIRS)
+        set(DIR_PATH "${PROJECT_SOURCE_DIR}/${DIR}")
+        file(GLOB_RECURSE HEADERS CONFIGURE_DEPENDS
+             "${DIR_PATH}/*.h" "${DIR_PATH}/*.hpp")
+        file(GLOB_RECURSE C_SOURCES CONFIGURE_DEPENDS "${DIR_PATH}/*.c")
+        file(GLOB_RECURSE CXX_SOURCES CONFIGURE_DEPENDS
+             "${DIR_PATH}/*.cpp" "${DIR_PATH}/*.cc" "${DIR_PATH}/*.cxx")
+
+        foreach(FILE IN LISTS HEADERS C_SOURCES CXX_SOURCES)
+            _add_file_check(SHARED_RESULTS format "${CLANG_FORMAT_EXECUTABLE}" "${FILE}"
+                CONFIG "${_ENFORCE_STYLE_FILE}")
+        endforeach()
+        foreach(FILE IN LISTS C_SOURCES)
+            _add_file_check(SHARED_RESULTS compiler "${CMAKE_C_COMPILER_ID}" "${FILE}" COMPILED)
+        endforeach()
+        set(TIDY_CHECK tidy-unlimited)
+        if(DIR IN_LIST ANALYSIS_SOURCE_DIRS)
+            set(TIDY_CHECK tidy-full)
+        endif()
+        foreach(FILE IN LISTS C_SOURCES CXX_SOURCES)
+            _add_file_check(FULL_RESULTS ${TIDY_CHECK} "${CLANG_TIDY_EXECUTABLE}" "${FILE}"
+                COMPILED ${TIDY_CONFIG})
+        endforeach()
+
+        if(DIR IN_LIST ANALYSIS_SOURCE_DIRS)
+            foreach(FILE IN LISTS C_SOURCES CXX_SOURCES)
+                _add_file_check(QUICK_RESULTS tidy-quick "${CLANG_TIDY_EXECUTABLE}" "${FILE}"
+                    COMPILED ${TIDY_CONFIG})
+                _add_file_check(METRICS_RESULTS metrics "${CLANG_TIDY_EXECUTABLE}" "${FILE}"
+                    COMPILED)
+            endforeach()
+            list(APPEND CHECKED_FILES ${HEADERS} ${C_SOURCES} ${CXX_SOURCES})
+        endif()
+    endforeach()
+
+    set(RESULTS_DIR "${PROJECT_BINARY_DIR}/static-analysis")
+    file(MAKE_DIRECTORY "${RESULTS_DIR}/cppcheck-cache")
+
+    # Cppcheck looks at all the files together, and keeps its own record of
+    # which have changed.
+    set(CPPCHECK_ARGS)
+    foreach(DIR IN LISTS ANALYSIS_SOURCE_DIRS)
+        list(APPEND CPPCHECK_ARGS "--file-filter=${PROJECT_SOURCE_DIR}/${DIR}/*")
+    endforeach()
+    set(CPPCHECK_CONFIG)
+    if(EXISTS "${CONFIG_DIR}/cppcheck-suppressions.txt")
+        set(CPPCHECK_CONFIG "${CONFIG_DIR}/cppcheck-suppressions.txt")
+        list(APPEND CPPCHECK_ARGS "--suppressions-list=${CPPCHECK_CONFIG}")
+    endif()
+    cmake_host_system_information(RESULT CORES QUERY NUMBER_OF_LOGICAL_CORES)
+    add_custom_command(OUTPUT "${RESULTS_DIR}/cppcheck.txt"
+        COMMAND ${CPPCHECK_EXECUTABLE}
+                --project=${PROJECT_BINARY_DIR}/compile_commands.json
+                --cppcheck-build-dir=${RESULTS_DIR}/cppcheck-cache
+                --enable=warning,style,performance,portability
+                --suppress=missingIncludeSystem
+                --template=gcc
+                --quiet
+                -j ${CORES}
+                --output-file=${RESULTS_DIR}/cppcheck.txt
+                ${CPPCHECK_ARGS}
+        DEPENDS ${CHECKED_FILES} ${CPPCHECK_CONFIG}
+                "${PROJECT_BINARY_DIR}/compile_commands.json"
+        COMMENT "Checking ${ANALYSIS_SOURCE_DIRS} (cppcheck)"
+        VERBATIM)
+    list(APPEND SHARED_RESULTS "${RESULTS_DIR}/cppcheck.txt")
+
+    if(ANALYSIS_FLAWFINDER_DIRS)
+        set(FLAWFINDER_FILES)
+        foreach(DIR IN LISTS ANALYSIS_FLAWFINDER_DIRS)
+            set(DIR_PATH "${PROJECT_SOURCE_DIR}/${DIR}")
+            file(GLOB_RECURSE FILES CONFIGURE_DEPENDS
+                 "${DIR_PATH}/*.h" "${DIR_PATH}/*.hpp" "${DIR_PATH}/*.c"
+                 "${DIR_PATH}/*.cpp" "${DIR_PATH}/*.cc" "${DIR_PATH}/*.cxx")
+            list(APPEND FLAWFINDER_FILES ${FILES})
+        endforeach()
+        set(REVIEWED)
+        if(EXISTS "${CONFIG_DIR}/flawfinder-reviewed.txt")
+            set(REVIEWED "${CONFIG_DIR}/flawfinder-reviewed.txt")
+        endif()
+        add_custom_command(OUTPUT "${RESULTS_DIR}/flawfinder.txt"
+            COMMAND ${CMAKE_COMMAND}
+                    -DCHECK=flawfinder
+                    -DTOOL=${FLAWFINDER_EXECUTABLE}
+                    -DRESULT=${RESULTS_DIR}/flawfinder.txt
+                    -DCONFIG=${REVIEWED}
+                    -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+                    -P ${_ANALYSIS_RUNNER} -- ${FLAWFINDER_FILES}
+            DEPENDS ${FLAWFINDER_FILES} ${REVIEWED} "${_ANALYSIS_RUNNER}"
+            COMMENT "Checking ${ANALYSIS_FLAWFINDER_DIRS} (flawfinder)"
+            VERBATIM)
+        list(APPEND SHARED_RESULTS "${RESULTS_DIR}/flawfinder.txt")
+    endif()
+
+    # The compiler check leaves an object file next to each C result.
+    list(JOIN CHECKED_FILES "\n" CHECKED_LINES)
+    file(WRITE "${RESULTS_DIR}/checked-files.txt" "${CHECKED_LINES}\n")
+    add_custom_command(OUTPUT "${RESULTS_DIR}/dependencies.txt"
+        BYPRODUCTS "${RESULTS_DIR}/dependencies.txt.table"
+        COMMAND ${CMAKE_COMMAND}
+                -DCHECK=dependencies
+                -DTOOL=${CMAKE_NM}
+                -DRESULT=${RESULTS_DIR}/dependencies.txt
+                -DFILES_LIST=${RESULTS_DIR}/checked-files.txt
+                -DOBJECTS_DIR=${RESULTS_DIR}/compiler
+                -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+                -P ${_ANALYSIS_RUNNER}
+        DEPENDS ${CHECKED_FILES} ${SHARED_RESULTS} "${_ANALYSIS_RUNNER}"
+        COMMENT "Checking ${ANALYSIS_SOURCE_DIRS} (dependencies)"
+        VERBATIM)
+    list(APPEND SHARED_RESULTS "${RESULTS_DIR}/dependencies.txt")
+
+    list(JOIN METRICS_RESULTS "\n" METRICS_LINES)
+    file(WRITE "${RESULTS_DIR}/metrics-results.txt" "${METRICS_LINES}\n")
+    set(METRICS_ARGS
+        -DMETRICS_LIST=${RESULTS_DIR}/metrics-results.txt
+        -DDEPENDENCIES=${RESULTS_DIR}/dependencies.txt.table
+        -DSOURCE_DIR=${PROJECT_SOURCE_DIR})
+    add_custom_target(metrics
+        COMMAND ${CMAKE_COMMAND} -DCHECK=print-metrics ${METRICS_ARGS}
+                -P ${_ANALYSIS_RUNNER}
+        DEPENDS ${METRICS_RESULTS} "${RESULTS_DIR}/dependencies.txt"
+        COMMENT "Collecting the metrics"
+        VERBATIM)
+
+    foreach(KIND quick full)
+        string(TOUPPER ${KIND} KIND_UPPER)
+        set(RESULTS ${SHARED_RESULTS} ${${KIND_UPPER}_RESULTS})
+        list(JOIN RESULTS "\n" RESULT_LINES)
+        file(WRITE "${RESULTS_DIR}/${KIND}-results.txt" "${RESULT_LINES}\n")
+        set(REPORT_${KIND_UPPER}
+            COMMAND ${CMAKE_COMMAND}
+                    -DCHECK=report
+                    -DRESULTS_LIST=${RESULTS_DIR}/${KIND}-results.txt
+                    -DREPORT=${RESULTS_DIR}/${KIND}
+                    -DBUILD_DIR=${PROJECT_BINARY_DIR}
+                    ${METRICS_ARGS}
+                    -P ${_ANALYSIS_RUNNER})
+        set(${KIND_UPPER}_RESULTS ${RESULTS} ${METRICS_RESULTS})
+    endforeach()
+
+    add_custom_target(check-quick
+        ${REPORT_QUICK}
+        DEPENDS ${QUICK_RESULTS}
+        COMMENT "Collecting the findings"
+        VERBATIM)
+
+    # The sanitized build has flags of its own, so it needs its own directory.
+    set(SANITIZED_DIR "${PROJECT_BINARY_DIR}/sanitized")
+    add_custom_target(check-full
+        ${REPORT_FULL}
+        COMMAND ${CMAKE_COMMAND} -S ${PROJECT_SOURCE_DIR} -B ${SANITIZED_DIR}
+                -G ${CMAKE_GENERATOR} --log-level=WARNING
+                -DCMAKE_BUILD_TYPE=Sanitized ${ANALYSIS_SANITIZED_ARGS}
+        COMMAND ${CMAKE_COMMAND} --build ${SANITIZED_DIR} --parallel ${CORES}
+        COMMAND ${CMAKE_CTEST_COMMAND} --test-dir ${SANITIZED_DIR}
+                --output-on-failure --parallel ${CORES}
+        DEPENDS ${FULL_RESULTS}
+        COMMENT "Collecting the findings, then testing a sanitized build"
+        USES_TERMINAL
+        VERBATIM)
+endfunction()

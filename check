@@ -1,0 +1,126 @@
+#!/bin/sh
+#
+# Runs check-quick or check-full (see staticAnalysis.cmake) and prints only
+# what needs attention, with one line for each finding.
+#
+# Unlike the check-full target, `check full` tests the sanitized build even if
+# there are findings, so that neither hides the other's results.
+
+usage() {
+    cat <<'EOF'
+usage: check [quick|full] [--all] [-B <build directory>]
+
+  quick  for use between edits (default)
+  full   everything, including the tests in a sanitized build
+  --all  list every finding, not just the first 20
+  -B     the build directory (default: <project>/build)
+
+Exits with 0 if there is nothing to report, 1 if there are findings, and 2 if
+the check itself could not finish.
+EOF
+}
+
+project=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd) || exit 2
+kind=quick
+limit=20
+build=$project/build
+while [ $# -gt 0 ]; do
+    case $1 in
+    quick | full) kind=$1 ;;
+    --all) limit=0 ;;
+    -B)
+        if [ $# -lt 2 ]; then
+            usage >&2
+            exit 2
+        fi
+        shift
+        build=$(CDPATH='' cd -- "$1" && pwd) || exit 2
+        ;;
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+    esac
+    shift
+done
+
+if [ ! -f "$build/CMakeCache.txt" ]; then
+    echo "$build is not configured; run: cmake -S $project -B $build" >&2
+    exit 2
+fi
+
+results=$build/static-analysis
+summary=$results/$kind-summary.txt
+report=$results/$kind-report.txt
+log=$results/$kind-log.txt
+mkdir -p "$results" || exit 2
+# An old summary must not be taken for this run's.
+rm -f "$summary" "$report" || exit 2
+
+STATIC_ANALYSIS_QUIET=1 cmake --build "$build" --target "check-$kind" \
+    --parallel "$(getconf _NPROCESSORS_ONLN)" >"$log" 2>&1
+status=$?
+
+# Prints the log without the lines that only show progress.
+messages() {
+    grep -vE '^\[ *[0-9]+(/[0-9]+|%)\] ' "$log"
+}
+
+# Prints the first findings from its input, then how many more there are of
+# each kind. Indented lines belong to the finding above them.
+shorten() {
+    awk -v limit="$limit" '
+        !/^ / { count++ }
+        limit == 0 || count <= limit { print; next }
+        /^ / { next }
+        {
+            kind = match($0, /\[[^][]*\]$/) ? substr($0, RSTART) : "[other]"
+            if (!(kind in more)) kinds[++kind_count] = kind
+            more[kind]++
+        }
+        END {
+            if (limit == 0 || count <= limit) exit
+            printf "%d more:", count - limit
+            for (i = 1; i <= kind_count; i++)
+                printf " %d %s", more[kinds[i]], kinds[i]
+            print " (--all lists them)"
+        }'
+}
+
+findings=0
+left_out=0
+if [ -f "$summary" ]; then
+    read -r findings left_out <"$summary"
+    tail -n +2 "$summary" | shorten
+elif [ $status -eq 0 ]; then
+    echo "check-$kind wrote no summary" >&2
+    status=2
+fi
+
+if [ $status -ne 0 ]; then
+    echo "check-$kind could not finish:"
+    messages
+    echo "Log: $log"
+elif messages | grep -qE '(warning|error): |CMake [A-Za-z ]*Warning'; then
+    # Such as a compiler's warnings in the sanitized build, or CMake's own.
+    echo "The build also gave these:"
+    messages | grep -E -A 3 '(warning|error): |CMake [A-Za-z ]*Warning'
+fi
+
+if [ "$findings" -gt 0 ]; then
+    echo "$findings findings. Details: ${report#"$PWD"/}"
+elif [ $status -eq 0 ]; then
+    echo "No findings"
+fi
+if [ "$left_out" -gt 0 ]; then
+    echo "Not shown: $left_out warnings about dependencies' code, listed in ${report#"$PWD"/}"
+fi
+
+if [ $status -ne 0 ]; then
+    exit 2
+fi
+[ "$findings" -eq 0 ]
