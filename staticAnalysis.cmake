@@ -10,6 +10,8 @@ function(_add_static_analysis_stubs REASON)
             COMMAND ${CMAKE_COMMAND} -E false
             VERBATIM)
     endforeach()
+    # For add_git_hooks().
+    set_property(GLOBAL PROPERTY STATIC_ANALYSIS_UNAVAILABLE "${REASON}")
 endfunction()
 
 # Adds a check of one source file and appends its result file to OUT_VAR.
@@ -93,19 +95,23 @@ endfunction()
 # again. Generators that build one file at a time, such as Unix Makefiles,
 # need `cmake --build <dir> --parallel` to run the checks side by side.
 #
-# Exceptions go in CONFIG_DIR rather than in comments in the code. Every file
-# is optional; reconfigure after adding one:
+# Exceptions go in CONFIG_DIR rather than in comments in the code. Both files
+# are optional:
 #
-#   clang-tidy                 clang-tidy's settings, as in a .clang-tidy file
-#   cppcheck-suppressions.txt  Cppcheck's --suppressions-list
-#   flawfinder-reviewed.txt    reviewed Flawfinder hits, one on each line:
+#   clang-tidy    clang-tidy's settings, as in a .clang-tidy file. Reconfigure
+#                 after adding it
+#   reviewed.txt  findings that have been looked at and are wrong or harmless,
+#                 from any of the tools, one on each line:
 #
 #       # Why this one is safe.
-#       <path> | <function> | <the line of code>
+#       <path> | <check> | <the line of code>
 #
-#     A path may end in *, and the code may be just *. Editing the line of
-#     code brings the hit back, and an entry that matches nothing is itself a
-#     finding.
+#     The check is the name in brackets at the end of the finding. A path may
+#     end in *, and the code may be just *. Without either, an entry covers one
+#     line, so the same code elsewhere in the file needs an entry of its own.
+#     Editing the line of code brings the finding back, and check-full reports
+#     entries that match nothing. A tool that fails and code that doesn't
+#     compile can't be excused.
 #
 # Call it after the targets are defined and add_sanitized_build_type() has
 # been called. It needs CMAKE_EXPORT_COMPILE_COMMANDS to be ON.
@@ -197,11 +203,6 @@ function(add_static_analysis)
     foreach(DIR IN LISTS ANALYSIS_SOURCE_DIRS)
         list(APPEND CPPCHECK_ARGS "--file-filter=${PROJECT_SOURCE_DIR}/${DIR}/*")
     endforeach()
-    set(CPPCHECK_CONFIG)
-    if(EXISTS "${CONFIG_DIR}/cppcheck-suppressions.txt")
-        set(CPPCHECK_CONFIG "${CONFIG_DIR}/cppcheck-suppressions.txt")
-        list(APPEND CPPCHECK_ARGS "--suppressions-list=${CPPCHECK_CONFIG}")
-    endif()
     cmake_host_system_information(RESULT CORES QUERY NUMBER_OF_LOGICAL_CORES)
     add_custom_command(OUTPUT "${RESULTS_DIR}/cppcheck.txt"
         COMMAND ${CPPCHECK_EXECUTABLE}
@@ -214,8 +215,7 @@ function(add_static_analysis)
                 -j ${CORES}
                 --output-file=${RESULTS_DIR}/cppcheck.txt
                 ${CPPCHECK_ARGS}
-        DEPENDS ${CHECKED_FILES} ${CPPCHECK_CONFIG}
-                "${PROJECT_BINARY_DIR}/compile_commands.json"
+        DEPENDS ${CHECKED_FILES} "${PROJECT_BINARY_DIR}/compile_commands.json"
         COMMENT "Checking ${ANALYSIS_SOURCE_DIRS} (cppcheck)"
         VERBATIM)
     list(APPEND SHARED_RESULTS "${RESULTS_DIR}/cppcheck.txt")
@@ -229,19 +229,14 @@ function(add_static_analysis)
                  "${DIR_PATH}/*.cpp" "${DIR_PATH}/*.cc" "${DIR_PATH}/*.cxx")
             list(APPEND FLAWFINDER_FILES ${FILES})
         endforeach()
-        set(REVIEWED)
-        if(EXISTS "${CONFIG_DIR}/flawfinder-reviewed.txt")
-            set(REVIEWED "${CONFIG_DIR}/flawfinder-reviewed.txt")
-        endif()
         add_custom_command(OUTPUT "${RESULTS_DIR}/flawfinder.txt"
             COMMAND ${CMAKE_COMMAND}
                     -DCHECK=flawfinder
                     -DTOOL=${FLAWFINDER_EXECUTABLE}
                     -DRESULT=${RESULTS_DIR}/flawfinder.txt
-                    -DCONFIG=${REVIEWED}
                     -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
                     -P ${_ANALYSIS_RUNNER} -- ${FLAWFINDER_FILES}
-            DEPENDS ${FLAWFINDER_FILES} ${REVIEWED} "${_ANALYSIS_RUNNER}"
+            DEPENDS ${FLAWFINDER_FILES} "${_ANALYSIS_RUNNER}"
             COMMENT "Checking ${ANALYSIS_FLAWFINDER_DIRS} (flawfinder)"
             VERBATIM)
         list(APPEND SHARED_RESULTS "${RESULTS_DIR}/flawfinder.txt")
@@ -278,6 +273,8 @@ function(add_static_analysis)
         COMMENT "Collecting the metrics"
         VERBATIM)
 
+    set(FIND_UNUSED_REVIEWS_quick OFF)
+    set(FIND_UNUSED_REVIEWS_full ON)
     foreach(KIND quick full)
         string(TOUPPER ${KIND} KIND_UPPER)
         set(RESULTS ${SHARED_RESULTS} ${${KIND_UPPER}_RESULTS})
@@ -288,6 +285,8 @@ function(add_static_analysis)
                     -DCHECK=report
                     -DRESULTS_LIST=${RESULTS_DIR}/${KIND}-results.txt
                     -DREPORT=${RESULTS_DIR}/${KIND}
+                    -DREVIEWED=${CONFIG_DIR}/reviewed.txt
+                    -DFIND_UNUSED_REVIEWS=${FIND_UNUSED_REVIEWS_${KIND}}
                     -DBUILD_DIR=${PROJECT_BINARY_DIR}
                     ${METRICS_ARGS}
                     -P ${_ANALYSIS_RUNNER})

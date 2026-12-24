@@ -1,0 +1,39 @@
+#!/bin/sh
+#
+# Runs `check full` before each push (see gitHooks.cmake).
+#
+# It checks the files on disk, so it can only check the commit that is checked
+# out. Pushes of anything else go ahead, with a message.
+
+head=$(git rev-parse --verify --quiet HEAD)
+pushes_head=
+while read -r local_ref local_id _; do
+    case $local_id in
+    *[!0]*) ;;
+    *) continue ;; # Deletes a branch.
+    esac
+    if [ "$(git rev-parse --verify --quiet "$local_id^{commit}")" = "$head" ]; then
+        pushes_head=1
+    else
+        echo "Not checked, as it isn't checked out: $local_ref" >&2
+    fi
+done
+[ -n "$pushes_head" ] || exit 0
+
+others=$(
+    git diff --name-only --ignore-submodules=dirty HEAD
+    git ls-files --others --exclude-standard -- \
+        '*.c' '*.cc' '*.cpp' '*.cxx' '*.h' '*.hpp'
+)
+if [ -n "$others" ]; then
+    echo "The check includes changes that are not committed:"
+    echo "$others" | sed 's/^/  /'
+fi >&2
+
+# Git sets these for hooks, which would mislead it in other repositories.
+unset $(git rev-parse --local-env-vars)
+
+echo "Running the full check before pushing..." >&2
+"$(dirname "$0")/../check" full >&2 && exit
+echo "Nothing was pushed." >&2
+exit 1

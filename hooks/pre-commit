@@ -1,0 +1,24 @@
+#!/bin/sh
+#
+# Runs `check quick` before each commit (see gitHooks.cmake).
+#
+# It checks the files on disk, as a copy of only what is being committed would
+# have to be checked from scratch each time.
+
+# New source files are listed too, as they are easily left out by mistake.
+others=$(
+    git diff --name-only --ignore-submodules=dirty
+    git ls-files --others --exclude-standard -- \
+        '*.c' '*.cc' '*.cpp' '*.cxx' '*.h' '*.hpp'
+)
+if [ -n "$others" ]; then
+    echo "The check includes changes that are not in this commit:"
+    echo "$others" | sed 's/^/  /'
+fi >&2
+
+# Git sets these for hooks, which would mislead it in other repositories.
+unset $(git rev-parse --local-env-vars)
+
+"$(dirname "$0")/../check" quick >&2 && exit
+echo "Nothing was committed." >&2
+exit 1
