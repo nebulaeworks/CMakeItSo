@@ -50,10 +50,10 @@ set(_ARCH_MEASURED "^(subsystem|api|size|known)")
 # ACCEPTED_<rule>|<subject> and KNOWN_<rule>|<subject> are lists of the values that
 # are covered, each after a =. A number covers smaller ones too.
 
-# Sets OUT_VAR to a regular expression for names that fit one of the patterns after
-# LIBRARY, which arch_policy() describes, and UNKNOWN_VAR to something in them that it
-# doesn't know, if there is any.
-function(_arch_name_pattern OUT_VAR UNKNOWN_VAR SUBSYSTEM LIBRARY)
+# Sets OUT_VAR to the patterns after LIBRARY, with the names that arch_policy() describes
+# instead of {subsystem}, {library} and the like.
+function(_arch_fill_names OUT_VAR SUBSYSTEM LIBRARY)
+    set(PATTERNS "${ARGN}")
     if("${LIBRARY}" STREQUAL "")
         set(LIBRARY "${SUBSYSTEM}")
     endif()
@@ -70,10 +70,18 @@ function(_arch_name_pattern OUT_VAR UNKNOWN_VAR SUBSYSTEM LIBRARY)
             string(APPEND CAMEL "${INITIAL}${PART}")
         endforeach()
         string(TOUPPER "${${WHAT}}" UPPER)
-        _arch_escape("NAME_{${LOWER}}" "${${WHAT}}")
-        _arch_escape("NAME_{${WHAT}}" "${UPPER}")
-        set("NAME_{${FIRST}${REST}}" "${CAMEL}")
+        string(REPLACE "{${LOWER}}" "${${WHAT}}" PATTERNS "${PATTERNS}")
+        string(REPLACE "{${WHAT}}" "${UPPER}" PATTERNS "${PATTERNS}")
+        string(REPLACE "{${FIRST}${REST}}" "${CAMEL}" PATTERNS "${PATTERNS}")
     endforeach()
+    set(${OUT_VAR} "${PATTERNS}" PARENT_SCOPE)
+endfunction()
+
+# Sets OUT_VAR to a regular expression for names that fit one of the patterns after
+# LIBRARY, which arch_policy() describes, and UNKNOWN_VAR to something in them that it
+# doesn't know, if there is any.
+function(_arch_name_pattern OUT_VAR UNKNOWN_VAR SUBSYSTEM LIBRARY)
+    _arch_fill_names(PATTERNS "${SUBSYSTEM}" "${LIBRARY}" ${ARGN})
     set("NAME_{lower_case}" "[a-z][a-z0-9]*(_[a-z0-9]+)*")
     set("NAME_{UPPER_CASE}" "[A-Z][A-Z0-9]*(_[A-Z0-9]+)*")
     set("NAME_{camelBack}" "[a-z][A-Za-z0-9]*")
@@ -81,7 +89,7 @@ function(_arch_name_pattern OUT_VAR UNKNOWN_VAR SUBSYSTEM LIBRARY)
 
     set(ALL "")
     set(${UNKNOWN_VAR} "" PARENT_SCOPE)
-    foreach(PATTERN IN LISTS ARGN)
+    foreach(PATTERN IN LISTS PATTERNS)
         string(REGEX MATCHALL "{[^{}]*}" USED "${PATTERN}")
         _arch_escape(PATTERN "${PATTERN}")
         string(REPLACE "*" ".*" PATTERN "${PATTERN}")

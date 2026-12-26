@@ -229,6 +229,7 @@ see that such names say nothing.
 | `BELONGS_ELSEWHERE`      | C/C++ |        | INFO            | ctags, clang-query | A public function that only one other subsystem calls    |
 | `UNDOCUMENTED_API`       | C/C++ |        | WARN            | ctags              | A public function or type without a comment              |
 | `IGNORABLE_RESULT`       | C/C++ |        | WARN            | ctags, clang-query | A public function whose failure is easy to ignore        |
+| `ERROR_STYLE`            | C/C++ |        |                 | ctags, clang-query | Failure that is reported in another way than agreed      |
 | `BOOLEAN_PARAMETER`      | C/C++ |        | INFO            | ctags              | A bool among other parameters                            |
 | `SWAPPABLE_PARAMETERS`   | C/C++ |        | INFO            | ctags, clang-tidy  | Parameters that are easy to mix up in a call             |
 | `PUBLIC_FIELDS`          | C/C++ |        |                 | ctags              | A public type with public fields                         |
@@ -247,6 +248,26 @@ project can name its own types, and turn it off for one function:
 arch_policy(GLOBAL IGNORABLE_RESULT bool "*_stage" std::optional WARN)
 arch_policy(FUNCTION log_flush IGNORABLE_RESULT OFF BECAUSE "nobody can do anything about it")
 ```
+
+`ERROR_STYLE` is for the project to add, as only that knows how it reports errors:
+
+```cmake
+arch_policy(GLOBAL ERROR_STYLE RETURNS bool "*_status" THROWS NOTHING WARN)
+arch_policy(SUBSYSTEM parser ERROR_STYLE THROWS "{Subsystem}Error" WARN
+    BECAUSE "bad input can turn up anywhere in it")
+```
+
+- **`RETURNS`** finds public functions that return an error of another type. Errors are the
+  types that `IGNORABLE_RESULT` has without any, and those that some `ERROR_STYLE` names. A
+  `bool` is never reported, as it can be an answer. Neither is a pointer or reference.
+- **`THROWS`** (C++) finds each `throw` of another type, in private code too, unless the same
+  function catches it. A class that derives from one of the types is fine. `throw;` counts as
+  the type that was caught, and is fine after `catch (...)`.
+- `NOTHING` allows no types. What is left out isn't checked, also if a wider policy has it.
+- `IGNORABLE_RESULT` without types is also for the ones that `RETURNS` has.
+
+It doesn't see an exception that comes out of a library or another subsystem without a
+`catch`, `std::rethrow_exception()`, `errno`, or an error in a parameter or a plain number.
 
 ### Repetition and change
 

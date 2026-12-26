@@ -88,10 +88,10 @@ set(_ARCH_VALUE_RULES UNDECLARED_DEPENDENCY PRIVATE_HEADER PARENT_INCLUDE UNOWNE
     MAX_ROUTING_COMPLEXITY COULD_BE_PRIVATE ONLY_USED_BY_ONE_CLASS BELONGS_ELSEWHERE
     EXPOSED_LIBRARY MAX_COPIED_LINES REPEATED_DEFINITION UNDOCUMENTED_API PUBLIC_NAMES
     PUBLIC_CONSTANT_NAMES FILE_NAMES SOURCE_PATHS PUBLIC_HEADER_PATHS PRIVATE_HEADER_PATHS
-    IGNORABLE_RESULT SWAPPABLE_PARAMETERS OWN_NAMESPACE)
-# These need patterns, one of which has to fit.
+    IGNORABLE_RESULT SWAPPABLE_PARAMETERS OWN_NAMESPACE ERROR_STYLE)
+# These need patterns, one of which has to fit. ERROR_STYLE has some for each of its parts.
 set(_ARCH_PATTERN_RULES PUBLIC_NAMES PUBLIC_CONSTANT_NAMES FILE_NAMES SOURCE_PATHS
-    PUBLIC_HEADER_PATHS PRIVATE_HEADER_PATHS IGNORABLE_RESULT OWN_NAMESPACE)
+    PUBLIC_HEADER_PATHS PRIVATE_HEADER_PATHS IGNORABLE_RESULT OWN_NAMESPACE ERROR_STYLE)
 # The ones that these have if a policy gives none.
 set(_ARCH_PATTERNS_IGNORABLE_RESULT bool _Bool std::expected std::error_code
     *Error *Status *Result *_error *_status *_result)
@@ -116,7 +116,7 @@ set(_ARCH_PROJECT_RULES NEW_DEPENDENCY NEW_SUBSYSTEM CALL_WITHOUT_HEADER LINKS_A
 # Which tool each needs: objdump, ctags for headers, clang-tidy, clang-query with ctags
 # for fields, for calls and for results, and ctags for types and namespaces. Those about
 # files need none, except for one that needs ctags. SWAPPABLE_PARAMETERS needs clang-tidy
-# and ctags.
+# and ctags, and ERROR_STYLE clang-query if it has THROWS.
 set(_ARCH_SYMBOL_RULES CALL_WITHOUT_HEADER WRITABLE_GLOBAL HIDDEN_STATE)
 set(_ARCH_API_RULES MAX_PUBLIC_FUNCTIONS MAX_API_DENSITY API_GROWTH UNUSED_API
     UNDOCUMENTED_API PUBLIC_NAMES PUBLIC_CONSTANT_NAMES)
@@ -129,7 +129,8 @@ set(_ARCH_CALL_RULES MAX_ROUTING_COMPLEXITY COULD_BE_PRIVATE ONLY_USED_BY_ONE_CL
     BELONGS_ELSEWHERE)
 set(_ARCH_RESULT_RULES IGNORABLE_RESULT)
 set(_ARCH_TYPE_RULES MAX_CLASS_LINES MAX_CLASS_METHODS MAX_CLASS_FIELDS
-    MAX_INHERITANCE_DEPTH BOOLEAN_PARAMETER PUBLIC_FIELDS SINGLE_IMPLEMENTATION OWN_NAMESPACE)
+    MAX_INHERITANCE_DEPTH BOOLEAN_PARAMETER PUBLIC_FIELDS SINGLE_IMPLEMENTATION OWN_NAMESPACE
+    ERROR_STYLE)
 
 # What add_subsystem() stands for without any policies, written as after a rule's name.
 set(_ARCH_DEFAULT_UNDECLARED_DEPENDENCY FAIL)
@@ -590,8 +591,21 @@ endfunction()
 #                              also for private code, and for using namespace in a
 #                              header. main(), extern "C", specialisations, and what
 #                              only its own source can see are left alone
+#   ERROR_STYLE [RETURNS <types...>] [THROWS <types...>]  how a subsystem reports that
+#                              something failed. Both take patterns, or NOTHING, and what
+#                              is left out isn't checked.
+#                              RETURNS is for public and shared functions that return an
+#                              error of another type. Those are the types that
+#                              IGNORABLE_RESULT has without any, and all that some
+#                              ERROR_STYLE names. A bool is never reported, as it can be
+#                              an answer. IGNORABLE_RESULT without types is also for the
+#                              ones that RETURNS has.
+#                              THROWS is for each throw of another type, private code
+#                              included, unless the same function catches it. What derives
+#                              from a type that fits is fine. A throw; counts as the type
+#                              that was caught, and is fine after catch (...)
 #   PUBLIC_FIELDS              a type in a public header with public fields
-#   FOREIGN_WRITE              a subsystem changes the fields of a type that belongs to
+#   FOREIGN_WRITE             a subsystem changes the fields of a type that belongs to
 #                              another, by assigning to them. In a variable of its own
 #                              that is fine
 #   MAX_FIELD_USERS <number>   how many other subsystems may use the fields of a type
@@ -677,6 +691,7 @@ endfunction()
 #   arch_policy(GLOBAL PUBLIC_NAMES "{subsystem}_{lower_case}" WARN)       # C
 #   arch_policy(GLOBAL PUBLIC_NAMES "{library}::{subsystem}::*" WARN)      # C++
 #   arch_policy(GLOBAL PUBLIC_HEADER_PATHS "*/include/{library}/*" FAIL)
+#   arch_policy(GLOBAL ERROR_STYLE RETURNS bool "*_status" THROWS NOTHING WARN)
 #
 # Nobody can tell which patterns are stricter, so a narrower policy with other ones needs
 # BECAUSE. How names inside the subsystems are written is up to clang-tidy's
@@ -696,8 +711,8 @@ endfunction()
 # Those about public functions and names, namespaces and types need Universal Ctags, and so
 # does REPEATED_DEFINITION. The limits for functions need clang-tidy, whatever the
 # compiler is, and SWAPPABLE_PARAMETERS needs both. FOREIGN_WRITE, MAX_FIELD_USERS,
-# IGNORABLE_RESULT and the rules about who calls a function also need clang-query. If one
-# isn't there, a warning says so.
+# IGNORABLE_RESULT, the THROWS of ERROR_STYLE and the rules about who calls a function also
+# need clang-query. If one isn't there, a warning says so.
 function(arch_policy SCOPE)
     if(NOT PROJECT_IS_TOP_LEVEL)
         return()
@@ -783,7 +798,25 @@ function(arch_policy SCOPE)
             message(FATAL_ERROR "${CALL} needs one number, or two with a level each, the lower one first, such as 50 WARN 60 FAIL")
         endif()
     elseif("${RULE}" IN_LIST _ARCH_PATTERN_RULES)
-        if(COUNT EQUAL 0 AND NOT "${LEVEL}" STREQUAL "OFF")
+        if("${RULE}" STREQUAL "ERROR_STYLE" AND (COUNT GREATER 0 OR NOT "${LEVEL}" STREQUAL "OFF"))
+            _arch_split_style(STYLE ${ARGUMENTS})
+            if(NOT "${STYLE_OTHER}" STREQUAL "")
+                message(FATAL_ERROR "${CALL}: types have to come after RETURNS or THROWS: ${STYLE_OTHER}")
+            elseif("${STYLE_RETURNS}" STREQUAL "" AND "${STYLE_THROWS}" STREQUAL "")
+                message(FATAL_ERROR "${CALL} needs RETURNS or THROWS, or both, with types or NOTHING")
+            endif()
+            # The same whichever of them comes first.
+            set(ARGUMENTS)
+            foreach(PART RETURNS THROWS)
+                if("NOTHING" IN_LIST STYLE_${PART} AND NOT "${STYLE_${PART}}" STREQUAL "NOTHING")
+                    message(FATAL_ERROR "${CALL}: ${PART} has NOTHING, so it can't have types as well")
+                elseif("${PART}" IN_LIST STYLE_EMPTY)
+                    message(FATAL_ERROR "${CALL}: ${PART} needs types, or NOTHING")
+                elseif(NOT "${STYLE_${PART}}" STREQUAL "")
+                    list(APPEND ARGUMENTS ${PART} ${STYLE_${PART}})
+                endif()
+            endforeach()
+        elseif(COUNT EQUAL 0 AND NOT "${LEVEL}" STREQUAL "OFF")
             if(NOT DEFINED "_ARCH_PATTERNS_${RULE}")
                 message(FATAL_ERROR "${CALL} needs at least one pattern")
             endif()
@@ -827,6 +860,39 @@ function(arch_policy SCOPE)
         _arch_append(NARROW_POLICIES ${NUMBER})
     endif()
     _arch_start()
+endfunction()
+
+# Sets <PREFIX>_RETURNS and <PREFIX>_THROWS to what an ERROR_STYLE policy with the
+# arguments after it has there, <PREFIX>_EMPTY to those of them without any types, and
+# <PREFIX>_OTHER to what belongs to neither.
+macro(_arch_split_style PREFIX)
+    cmake_parse_arguments(${PREFIX} "" "" "RETURNS;THROWS" ${ARGN})
+    set(${PREFIX}_OTHER "${${PREFIX}_UNPARSED_ARGUMENTS}")
+    set(${PREFIX}_EMPTY "${${PREFIX}_KEYWORDS_MISSING_VALUES}")
+endmacro()
+
+# Sets OUT_VAR to a matcher of clang-query for the types after it, which can be patterns or
+# NOTHING, and for classes that derive from them.
+function(_arch_match_thrown OUT_VAR)
+    if("${ARGN}" STREQUAL "NOTHING")
+        set(${OUT_VAR} "unless(anything())" PARENT_SCOPE)
+        return()
+    endif()
+    set(NAMES)
+    foreach(TYPE IN LISTS ARGN)
+        if("${TYPE}" MATCHES "[*{]")
+            _arch_name_pattern(PATTERN IGNORED "" "" "${TYPE}")
+            string(REGEX REPLACE "^.(.*).$" "\\1" PATTERN "${PATTERN}")
+            list(APPEND NAMES "matchesName(\"::${PATTERN}$\")")
+        else()
+            # Unlike a pattern, this knows about namespaces such as std::__cxx11.
+            list(APPEND NAMES "hasName(\"${TYPE}\")")
+        endif()
+    endforeach()
+    list(JOIN NAMES ", " NAMES)
+    set(NAMED "namedDecl(anyOf(${NAMES}, unless(anything())))")
+    set(${OUT_VAR} "anyOf(cxxRecordDecl(isSameOrDerivedFrom(${NAMED})), enumDecl(${NAMED}))"
+        PARENT_SCOPE)
 endfunction()
 
 # arch_preset(recommended)
@@ -2030,13 +2096,21 @@ function(_arch_find_clang CTAGS_VERSION)
             set(VERSION "${CMAKE_MATCH_1}")
         endif()
     endif()
+    # What a function returns is found without these.
+    set(THROW_RULES)
+    if(THROW_SETS)
+        set(THROW_RULES ERROR_STYLE)
+    endif()
     if("${VERSION}" STREQUAL "")
         _arch_report_tool(clang-tidy "Install it, or set CLANG_TIDY_EXECUTABLE to it."
             ${_ARCH_CLANG_RULES} ${_ARCH_FIELD_RULES} ${_ARCH_CALL_RULES} ${_ARCH_RESULT_RULES}
-            SWAPPABLE_PARAMETERS)
+            SWAPPABLE_PARAMETERS ${THROW_RULES})
     endif()
 
     set(QUERIES)
+    if(THROW_SETS)
+        list(APPEND QUERIES THROWS)
+    endif()
     foreach(KIND FIELD CALL RESULT)
         foreach(RULE IN LISTS _ARCH_${KIND}_RULES)
             if(HAS_${RULE})
@@ -2052,7 +2126,7 @@ function(_arch_find_clang CTAGS_VERSION)
         mark_as_advanced(CLANG_QUERY_EXECUTABLE)
         if(NOT CLANG_QUERY_EXECUTABLE)
             _arch_report_tool(clang-query "Install it, or set CLANG_QUERY_EXECUTABLE to it."
-                ${_ARCH_FIELD_RULES} ${_ARCH_CALL_RULES} ${_ARCH_RESULT_RULES})
+                ${_ARCH_FIELD_RULES} ${_ARCH_CALL_RULES} ${_ARCH_RESULT_RULES} ${THROW_RULES})
         endif()
     endif()
     if(NOT CLANG_QUERY_EXECUTABLE OR "${CTAGS_VERSION}" STREQUAL "")
@@ -2106,8 +2180,8 @@ function(_arch_add_functions OUT_VAR SETTINGS DIR)
         _arch_find_clang_args(CLANG_ARGS_${LANGUAGE} ${LANGUAGE})
     endforeach()
     set(GENERATOR "${CMAKE_GENERATOR}")
-    foreach(KEY SOURCE_DIR BUILD_DIR GENERATOR CLANG_TIDY CLANG_QUERY QUERIES CLANG_ARGS_C
-            CLANG_ARGS_CXX)
+    foreach(KEY SOURCE_DIR BUILD_DIR GENERATOR CLANG_TIDY CLANG_QUERY QUERIES THROW_SETS
+            CLANG_ARGS_C CLANG_ARGS_CXX)
         string(APPEND CODE "set(${KEY} [=====[${${KEY}}]=====])\n")
     endforeach()
     # This one is separate as measuring again takes long.
@@ -2422,7 +2496,8 @@ function(_arch_write_settings SETTINGS DIR)
     _arch_get(REACH_CODE REACH_CODE)
     set(KEYS SOURCE_DIR BUILD_DIR DIR GENERATOR WARNINGS_AS_ERRORS ACCEPTED_NAME
         ACCEPTED_FILE SUBSYSTEMS OBJDUMP CTAGS CTAGS_VERSION SYMBOLS_DIR API_DIR REACH_COUNT
-        FUNCTIONS_DIR CLANG_TIDY_VERSION NARROW_COUNT OTHER_LIBRARIES)
+        FUNCTIONS_DIR CLANG_TIDY_VERSION NARROW_COUNT OTHER_LIBRARIES RESULT_TYPES)
+    set(RESULT_TYPES "${_ARCH_PATTERNS_IGNORABLE_RESULT}")
     _arch_get(NARROW_POLICIES NARROW_POLICIES)
     set(NARROW_COUNT 0)
     foreach(NUMBER IN LISTS NARROW_POLICIES)
@@ -2458,7 +2533,7 @@ function(_arch_write_settings SETTINGS DIR)
         endif()
         _arch_has_c_headers(C_HEADERS_${SUBSYSTEM} ${SUBSYSTEM})
         foreach(KEY PLACE LIBRARY FILES USES PUBLIC_COUNT USED_BY_COUNT HEADERS HAS_SOURCES
-                C_HEADERS)
+                C_HEADERS ERROR_RETURNS ERROR_THROWS THROW_SET)
             list(APPEND KEYS ${KEY}_${SUBSYSTEM})
         endforeach()
         foreach(RULE IN LISTS _ARCH_PROJECT_RULES)
@@ -2569,6 +2644,8 @@ function(_arch_finish)
 
     set(CHECKED)
     set(MEASURED)
+    # What may be thrown, once for all the subsystems that have the same.
+    set(THROW_SETS)
     # One function or type can have a policy for a rule that is off otherwise.
     _arch_get(NARROW_POLICIES NARROW_POLICIES)
     foreach(NUMBER IN LISTS NARROW_POLICIES)
@@ -2594,6 +2671,23 @@ function(_arch_finish)
                 set(HAS_${RULE} TRUE)
             endif()
         endforeach()
+        set(STYLE)
+        if(NOT "${RULE_ERROR_STYLE_LEVEL}" STREQUAL "OFF")
+            set(STYLE ${RULE_ERROR_STYLE_LIMIT})
+        endif()
+        _arch_get(LIBRARY "LIBRARY_${SUBSYSTEM}")
+        _arch_fill_names(STYLE ${SUBSYSTEM} "${LIBRARY}" ${STYLE})
+        _arch_split_style(STYLE ${STYLE})
+        set(ERROR_RETURNS_${SUBSYSTEM} "${STYLE_RETURNS}")
+        set(ERROR_THROWS_${SUBSYSTEM} "${STYLE_THROWS}")
+        set(THROW_SET_${SUBSYSTEM} "")
+        if(NOT "${STYLE_THROWS}" STREQUAL "")
+            _arch_match_thrown(MATCHER ${STYLE_THROWS})
+            if(NOT MATCHER IN_LIST THROW_SETS)
+                list(APPEND THROW_SETS "${MATCHER}")
+            endif()
+            list(FIND THROW_SETS "${MATCHER}" THROW_SET_${SUBSYSTEM})
+        endif()
         # Headers that the build makes may not exist by then.
         set(HEADERS_${SUBSYSTEM})
         set(API_FILES_${SUBSYSTEM})

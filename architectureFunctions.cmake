@@ -5,12 +5,15 @@
 #                    CONFIG is the file that architecture.cmake writes for this
 #   CHECK=functions  compares that, and what ctags says about types, with the policies
 #
-# Measuring is slow and only depends on the code, so it doesn't know the policies.
+# Measuring is slow and only depends on the code, so it doesn't know the policies, apart
+# from which types they allow to be thrown: only clang knows what those derive from.
 # CONFIG sets:
 #
 #   SOURCE_DIR, BUILD_DIR, GENERATOR, CLANG_TIDY
 #   CLANG_QUERY, QUERIES        what policies are about: FIELDS for who uses which, CALLS,
-#                               and RESULTS for the ones that can be ignored
+#                               RESULTS for the ones that can be ignored, and THROWS
+#   THROW_SETS                  a matcher for the types that may be thrown, for each
+#                               different ERROR_STYLE
 #   CLANG_ARGS_C, CLANG_ARGS_CXX  more options for both of them
 #
 # RESULT adds to these lists, for all the files of the project that SOURCE leads to:
@@ -32,6 +35,10 @@
 #              the compiler accepts in any order
 #   IGNORABLE  <path>|<line>|<name> of functions in headers that return something, if the
 #              compiler doesn't report a caller that ignores it
+#   THROWN     <n>|<path>|<line>|<throws or passes on>|<type>|<path>|<line>|<name>, for each
+#              throw that number n of THROW_SETS doesn't allow, and the function that it is
+#              in. The type is empty if it isn't a class or enum, and the function if there
+#              is none
 #
 # SETTINGS, for the other one, is the file that architectureCheck.cmake describes. This
 # uses:
@@ -39,6 +46,9 @@
 #   FUNCTIONS_DIR, CTAGS, CTAGS_VERSION, CLANG_TIDY_VERSION
 #   C_HEADERS_<subsystem>, HEADERS_<subsystem>, FILES_<subsystem>
 #   <rule>_<subsystem>_IS_FINAL
+#   RESULT_TYPES                what IGNORABLE_RESULT is for if a policy doesn't say
+#   ERROR_RETURNS_<subsystem>, ERROR_THROWS_<subsystem>  the types in its ERROR_STYLE
+#   THROW_SET_<subsystem>       which one of THROW_SETS it has, or nothing
 #   NARROW_COUNT, NARROW_<n>_{SCOPE,NAME,RULE,CALL,PLACE,LEVEL,LIMIT,HARD_LEVEL,
 #   HARD_LIMIT,HELPERS,WHY,INSTEAD}  the policies for one CLASS or FUNCTION
 cmake_policy(VERSION 3.24)
@@ -218,8 +228,8 @@ macro(read_functions)
     endforeach()
 endmacro()
 
-# Runs the QUERIES of clang-query, which are any of FIELDS, CALLS and RESULTS, and sets
-# what they are about.
+# Runs the QUERIES of clang-query, which are any of FIELDS, CALLS, RESULTS and THROWS, and
+# sets what they are about.
 macro(run_queries)
     path_pattern(PATTERN "${SOURCE_DIR}/")
     # FetchContent puts libraries in here, which can be very big.
@@ -235,6 +245,9 @@ macro(run_queries)
     if("RESULTS" IN_LIST QUERIES)
         ask_for_results()
     endif()
+    if("THROWS" IN_LIST QUERIES AND NOT "${SOURCE}" MATCHES "[.]c$")
+        ask_for_throws()
+    endif()
     execute_process(
         COMMAND "${CLANG_QUERY}" -p "${BUILD_DIR}" ${CLANG_ARGS} -f "${RESULT}.query" "${SOURCE}"
         WORKING_DIRECTORY "${COMPILE_DIRECTORY}"
@@ -248,6 +261,7 @@ macro(run_queries)
     read_fields()
     read_calls()
     read_results()
+    read_throws()
 endmacro()
 
 macro(ask_for_fields)
@@ -288,6 +302,35 @@ macro(ask_for_results)
     set(MARKED "hasAttr(\"attr::WarnUnusedResult\")")
     file(APPEND "${RESULT}.query"
         "match functionDecl(unless(isImplicit()), unless(returns(voidType())), unless(${MARKED}), unless(returns(hasCanonicalType(hasDeclaration(decl(${MARKED}))))), unless(cxxMethodDecl(ofClass(cxxRecordDecl(isLambda())))), unless(isExpansionInMainFile()), ${OURS}).bind(\"ignorable\")\n")
+endmacro()
+
+# Finds each throw of a type that isn't in one of THROW_SETS, unless a catch in the same
+# function takes it. "held" is what such a catch is for, which can be a base of the type,
+# and "again" is what a throw; passes on. That is up to the innermost catch around it.
+#
+# A body of a try is the only compound statement right inside it. One in a lambda runs
+# elsewhere, so that is a function of its own here.
+macro(ask_for_throws)
+    file(APPEND "${RESULT}.query"
+        "let held hasDeclaration(cxxRecordDecl().bind(\"held\"))\n"
+        "let fitsheld hasDeclaration(cxxRecordDecl(isSameOrDerivedFrom(equalsBoundNode(\"held\"))))\n"
+        "let takes varDecl(hasType(qualType(anyOf(hasCanonicalType(held), hasCanonicalType(references(qualType(held)))))))\n"
+        "let holds varDecl(hasType(qualType(anyOf(hasCanonicalType(fitsheld), hasCanonicalType(references(qualType(fitsheld)))))))\n"
+        "let body compoundStmt(forCallable(equalsBoundNode(\"in\")))\n"
+        "let takesall hasParent(cxxTryStmt(has(cxxCatchStmt(isCatchAll()))))\n"
+        "let takessome hasParent(cxxTryStmt(forEach(cxxCatchStmt(has(takes)))))\n"
+        "let same cxxThrowExpr(equalsBoundNode(\"throw\"), has(expr(hasType(hasCanonicalType(fitsheld)))))\n"
+        "let named hasType(hasCanonicalType(hasDeclaration(tagDecl().bind(\"kind\"))))\n")
+    set(NUMBER 0)
+    foreach(ALLOWED IN LISTS THROW_SETS)
+        file(APPEND "${RESULT}.query"
+            "let fits hasDeclaration(namedDecl(${ALLOWED}))\n"
+            "let new allOf(has(expr(unless(isTypeDependent()), unless(hasType(hasCanonicalType(fits))), optionally(named))), unless(hasAncestor(compoundStmt(body, takessome, hasDescendant(same)))))\n"
+            "let other varDecl(unless(hasType(qualType(anyOf(hasCanonicalType(fits), hasCanonicalType(references(qualType(fits)))))))).bind(\"again\")\n"
+            "let passed allOf(unless(has(expr())), hasAncestor(cxxCatchStmt().bind(\"handler\")), hasAncestor(cxxCatchStmt(equalsBoundNode(\"handler\"), has(other))), unless(hasAncestor(compoundStmt(body, takessome, hasDescendant(varDecl(equalsBoundNode(\"again\"), holds))))))\n"
+            "match cxxThrowExpr(${OURS}, forCallable(decl().bind(\"in\")), optionally(hasAncestor(functionDecl(unless(cxxMethodDecl(ofClass(cxxRecordDecl(isLambda()))))).bind(\"raiser\"))), stmt().bind(\"throw\"), anyOf(new, passed), unless(hasAncestor(compoundStmt(body, takesall))), stmt().bind(\"throw${NUMBER}\"))\n")
+        math(EXPR NUMBER "${NUMBER} + 1")
+    endforeach()
 endmacro()
 
 # Sets FIELDS and WRITES to what OUTPUT says about them.
@@ -350,6 +393,75 @@ macro(read_results)
         list(APPEND IGNORABLE "${PLACE}|${NAME}")
     endforeach()
     list(REMOVE_DUPLICATES IGNORABLE)
+endmacro()
+
+# Sets THROWN to what OUTPUT says about it. What belongs to a throw comes before it, in
+# the order of the names.
+macro(read_throws)
+    string(REGEX MATCHALL
+        "\n[^\n:]+:[0-9]+:[0-9]+: note: \"(again|kind|raiser|throw[0-9]+)\" binds here\n[^\n]*"
+        LINES "${OUTPUT}")
+    set(THROWN)
+    foreach(PART again kind raiser)
+        set("TEXT_OF_${PART}" "")
+    endforeach()
+    set(RAISER "||")
+    foreach(LINE IN LISTS LINES)
+        string(REGEX MATCH "^\n([^:]+):([0-9]+):([0-9]+): note: \"([a-z]+)([0-9]*)\" binds here\n[ 0-9]*[|] ?(.*)$"
+            IGNORED "${LINE}")
+        set(PLACE "${CMAKE_MATCH_1}|${CMAKE_MATCH_2}")
+        set(COLUMN "${CMAKE_MATCH_3}")
+        set(WHAT "${CMAKE_MATCH_4}")
+        set(NUMBER "${CMAKE_MATCH_5}")
+        set(TEXT "${CMAKE_MATCH_6}")
+        read_name()
+        if("${WHAT}" STREQUAL "raiser")
+            set(RAISER "${PLACE}|${NAME}")
+        elseif(NOT "${WHAT}" STREQUAL "throw")
+            set("TEXT_OF_${WHAT}" "${TEXT}")
+        else()
+            set(HOW "throws")
+            if(NOT "${TEXT_OF_again}" STREQUAL "")
+                set(HOW "passes on")
+            endif()
+            read_thrown_type("${TEXT}")
+            list(APPEND THROWN "${NUMBER}|${PLACE}|${HOW}|${TYPE}|${RAISER}")
+            foreach(PART again kind)
+                set("TEXT_OF_${PART}" "")
+            endforeach()
+            set(RAISER "||")
+        endif()
+    endforeach()
+    list(REMOVE_DUPLICATES THROWN)
+endmacro()
+
+# Sets TYPE to what a throw is about, as the code has it: TEXT is the throw,
+# TEXT_OF_again the variable of a catch, and TEXT_OF_kind where the type is defined.
+macro(read_thrown_type TEXT)
+    set(TYPE "")
+    set(NAME_PATTERN "(::)?[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*")
+    if(NOT "${TEXT_OF_again}" STREQUAL "")
+        if("${TEXT_OF_again}" MATCHES "^((const|volatile|struct|class|enum) )*(${NAME_PATTERN})")
+            set(TYPE "${CMAKE_MATCH_3}")
+        endif()
+    elseif(NOT "${TEXT_OF_kind}" STREQUAL "")
+        set(SHORT "")
+        string(REGEX REPLACE "( final)?( *[:{<].*| *)$" "" DEFINED_AS "${TEXT_OF_kind}")
+        if("${DEFINED_AS}" MATCHES "([A-Za-z_][A-Za-z0-9_]*)$")
+            set(SHORT "${CMAKE_MATCH_1}")
+        endif()
+        set(TYPE "${SHORT}")
+        # This has its scope as well, unless a function makes it.
+        if("${TEXT}" MATCHES "^throw +(${NAME_PATTERN})")
+            set(WRITTEN "${CMAKE_MATCH_1}")
+            if("${WRITTEN}" MATCHES "(^|::)${SHORT}$")
+                set(TYPE "${WRITTEN}")
+            elseif("::${WRITTEN}" MATCHES "::${SHORT}::[^:]*$")
+                # One of an enum.
+                string(REGEX REPLACE "::[^:]*$" "" TYPE "${WRITTEN}")
+            endif()
+        endif()
+    endif()
 endmacro()
 
 # Sets VISIBLE, CALLS and TAKEN to what OUTPUT says about them. It has where each
@@ -461,7 +573,7 @@ macro(measure)
         # It crashed.
         set(ERROR "${CLANG_TIDY}: ${STATUS}")
     endif()
-    foreach(LIST FIELDS WRITES VISIBLE CALLS TAKEN IGNORABLE)
+    foreach(LIST FIELDS WRITES VISIBLE CALLS TAKEN IGNORABLE THROWN)
         set(${LIST})
     endforeach()
     if(NOT "${QUERIES}" STREQUAL "")
@@ -473,7 +585,7 @@ macro(measure)
         string(REPLACE "|" "/" ERROR "${ERROR}")
         string(APPEND CODE "list(APPEND FAILED [=====[${SOURCE}|${ERROR}]=====])\n")
     endif()
-    foreach(LIST FUNCTIONS OPENED FIELDS WRITES VISIBLE CALLS TAKEN SWAPPABLE IGNORABLE)
+    foreach(LIST FUNCTIONS OPENED FIELDS WRITES VISIBLE CALLS TAKEN SWAPPABLE IGNORABLE THROWN)
         foreach(ITEM IN LISTS ${LIST})
             string(APPEND CODE "list(APPEND ${LIST} [=====[${ITEM}]=====])\n")
         endforeach()
@@ -619,6 +731,9 @@ macro(read_types SUBSYSTEM)
                     if(NOT "${ACCESS}" MATCHES "^(private|protected)$"
                        AND NOT "${SCOPE}::" MATCHES "(^|:)(detail|internal|impl)::")
                         set("IS_PUBLIC_${SUBSYSTEM}|${QUALIFIED}" TRUE)
+                        if(NOT "${ERROR_RETURNS_${SUBSYSTEM}}" STREQUAL "")
+                            list(APPEND PUBLIC_FUNCTIONS "${FILE}|${LINE}|${ITEM}")
+                        endif()
                     endif()
                 endif()
             endif()
@@ -1291,7 +1406,11 @@ macro(check_results)
         if("${LIMITED_LEVEL}" MATCHES "^(OFF)?$")
             continue()
         endif()
-        _arch_name_pattern(PATTERN IGNORED "${OWNER}" "" ${LIMITED_LIMIT})
+        set(EXPECTED ${LIMITED_LIMIT})
+        if("${EXPECTED}" STREQUAL "${RESULT_TYPES}")
+            list(APPEND EXPECTED ${ERROR_RETURNS_${OWNER}})
+        endif()
+        _arch_name_pattern(PATTERN IGNORED "${OWNER}" "" ${EXPECTED})
         find_type_names(NAMES "${RETURNS_AT_${FUNCTION}}")
         list(FILTER NAMES INCLUDE REGEX "${PATTERN}")
         if(NOT NAMES)
@@ -1313,6 +1432,131 @@ macro(check_results)
             ${FOR_TYPE}
             "Have it return nothing, if no caller can do anything about it."
             "Turn this off for it with BECAUSE, if callers may ignore it.")
+    endforeach()
+endmacro()
+
+# ---- How failure is reported -------------------------------------------------
+
+# Sets OUT_VAR to TYPES as a text, with WORD before the last one.
+function(join_types OUT_VAR WORD)
+    list(JOIN ARGN ", " TEXT)
+    string(REGEX REPLACE ", ([^,]*)$" " ${WORD} \\1" TEXT "${TEXT}")
+    set(${OUT_VAR} "${TEXT}" PARENT_SCOPE)
+endfunction()
+
+# Reports the public functions that return an error of another type than the ERROR_STYLE of
+# their subsystem has.
+macro(check_returned_errors)
+    # What is an error to one subsystem is one to all of them.
+    _arch_name_pattern(PATTERN IGNORED "" "" ${RESULT_TYPES})
+    set(ERROR_PATTERNS "${PATTERN}")
+    foreach(SUBSYSTEM IN LISTS SUBSYSTEMS)
+        if(NOT "${ERROR_RETURNS_${SUBSYSTEM}}" STREQUAL "")
+            _arch_name_pattern(RETURNS_PATTERN_${SUBSYSTEM} IGNORED "" ""
+                ${ERROR_RETURNS_${SUBSYSTEM}})
+            string(APPEND ERROR_PATTERNS "|${RETURNS_PATTERN_${SUBSYSTEM}}")
+        endif()
+    endforeach()
+    foreach(FUNCTION IN LISTS PUBLIC_FUNCTIONS)
+        set(RETURNED "${RETURNS_AT_${FUNCTION}}")
+        # A pointer or reference is to an error that was there already.
+        if("${FUNCTION}" MATCHES "[|]operator[^|]*$" OR "${RETURNED}" MATCHES "[&*] *$|^-?$")
+            continue()
+        endif()
+        find_type_names(NAMES "${RETURNED}")
+        list(FILTER NAMES EXCLUDE REGEX "^$")
+        if(NOT NAMES OR "bool" IN_LIST NAMES OR "_Bool" IN_LIST NAMES)
+            continue()
+        endif()
+        set(ERRORS ${NAMES})
+        list(FILTER ERRORS INCLUDE REGEX "${ERROR_PATTERNS}")
+        if(NOT ERRORS)
+            continue()
+        endif()
+        find_public("${FUNCTION}")
+        list(FILTER NAMES INCLUDE REGEX "${RETURNS_PATTERN_${OWNER}}")
+        list(GET ERRORS 0 TYPE)
+        get_property(IS_KNOWN GLOBAL PROPERTY "IS_RETURNED_${OWNER}_${NAME}_${TYPE}")
+        if(NAMES OR IS_KNOWN OR "${OWNER}" STREQUAL "")
+            continue()
+        endif()
+        set_property(GLOBAL PROPERTY "IS_RETURNED_${OWNER}_${NAME}_${TYPE}" TRUE)
+        set(TYPES_SHOWN "${ERROR_RETURNS_${OWNER}}")
+        if("${TYPES_SHOWN}" STREQUAL "NOTHING")
+            set(EXPECTED "${OWNER} should return no errors")
+            set(ADVICE "Report it in the way that the rest of ${OWNER} does.")
+            if(NOT "${ERROR_THROWS_${OWNER}}" MATCHES "^(NOTHING)?$")
+                join_types(TYPES_SHOWN "or" ${ERROR_THROWS_${OWNER}})
+                set(ADVICE "Throw ${TYPES_SHOWN} instead.")
+            endif()
+        else()
+            join_types(TYPES_SHOWN "or" ${TYPES_SHOWN})
+            set(EXPECTED "${OWNER} should return ${TYPES_SHOWN} for errors")
+            set(ADVICE "Return ${TYPES_SHOWN} instead.")
+        endif()
+        add_record(ERROR_STYLE_${OWNER} ERROR_STYLE "${OWNER}:${NAME}" "returns ${TYPE}" "${PLACE}"
+            "${NAME} returns ${TYPE}, but ${EXPECTED}"
+            "callers have to learn one more way to find out what went wrong, and sooner or later one of them forgets it."
+            "${ADVICE}"
+            "Give ${OWNER} an ERROR_STYLE of its own with BECAUSE, if failure means something else there."
+            "Keep it, if this isn't about something that ${NAME} failed to do.")
+    endforeach()
+endmacro()
+
+# Reports each throw that the ERROR_STYLE of its subsystem doesn't allow, once for each
+# function and type.
+macro(check_thrown)
+    foreach(ENTRY IN LISTS THROWN)
+        string(REGEX MATCH "^([0-9]+)[|]([^|]*)[|]([0-9]+)[|]([^|]*)[|]([^|]*)[|](.*)$"
+            IGNORED "${ENTRY}")
+        set(NUMBER "${CMAKE_MATCH_1}")
+        set(THROWN_IN "${CMAKE_MATCH_2}")
+        set(THROWN_AT "${CMAKE_MATCH_3}")
+        set(HOW "${CMAKE_MATCH_4}")
+        set(TYPE "${CMAKE_MATCH_5}")
+        set(RAISER "${CMAKE_MATCH_6}")
+        classify(OWNER KIND "${THROWN_IN}")
+        if(NOT OWNER IN_LIST SUBSYSTEMS OR NOT "${THROW_SET_${OWNER}}" STREQUAL "${NUMBER}")
+            continue()
+        endif()
+        cmake_path(RELATIVE_PATH THROWN_IN BASE_DIRECTORY "${SOURCE_DIR}")
+        set(NAME "")
+        if(NOT "${RAISER}" STREQUAL "||")
+            find_function(NAME "${RAISER}")
+            string(REGEX REPLACE "^.*[|]" "" NAME "${NAME}")
+        endif()
+        if("${NAME}" STREQUAL "")
+            set(NAME "${THROWN_IN}")
+        endif()
+        if("${TYPE}" STREQUAL "")
+            set(TYPE "something that isn't a class")
+        endif()
+        get_property(IS_KNOWN GLOBAL PROPERTY "IS_THROWN_${OWNER}_${NAME}_${HOW}_${TYPE}")
+        if(IS_KNOWN)
+            continue()
+        endif()
+        set_property(GLOBAL PROPERTY "IS_THROWN_${OWNER}_${NAME}_${HOW}_${TYPE}" TRUE)
+        set(EXPECTED "${OWNER} should throw nothing")
+        if(NOT "${ERROR_THROWS_${OWNER}}" STREQUAL "NOTHING")
+            join_types(TYPES_SHOWN "or" ${ERROR_THROWS_${OWNER}})
+            set(EXPECTED "${OWNER} should only throw ${TYPES_SHOWN}")
+            set(ADVICE "Throw ${TYPES_SHOWN} instead, or a type that derives from it.")
+        elseif(NOT "${ERROR_RETURNS_${OWNER}}" MATCHES "^(NOTHING)?$")
+            join_types(TYPES_SHOWN "or" ${ERROR_RETURNS_${OWNER}})
+            set(ADVICE "Return ${TYPES_SHOWN} instead.")
+        else()
+            set(ADVICE "Have what it returns say that it failed.")
+        endif()
+        if("${HOW}" STREQUAL "passes on")
+            string(PREPEND ADVICE "Catch it here, and add what the caller needs to know. ")
+        endif()
+        add_record(ERROR_STYLE_${OWNER} ERROR_STYLE "${OWNER}:${NAME}" "${HOW} ${TYPE}"
+            "${THROWN_IN}:${THROWN_AT}"
+            "${NAME} ${HOW} ${TYPE}, but ${EXPECTED}"
+            "callers handle the errors that they know about, and this one gets past them."
+            "${ADVICE}"
+            "Give ${OWNER} an ERROR_STYLE of its own with BECAUSE, if failure means something else there."
+            "Keep it, if something else in ${OWNER} always catches it.")
     endforeach()
 endmacro()
 
@@ -1609,7 +1853,7 @@ macro(functions)
     include("${DIR}/headers.cmake")
     set(FOUND "")
     foreach(LIST FAILED FUNCTIONS OPENED FIELDS WRITES VISIBLE CALLS TAKEN SWAPPABLE IGNORABLE
-            TYPES FLAGS)
+            THROWN TYPES FLAGS PUBLIC_FUNCTIONS)
         set(${LIST})
     endforeach()
     file(GLOB_RECURSE RESULTS "${FUNCTIONS_DIR}/*.cmake")
@@ -1618,7 +1862,7 @@ macro(functions)
         include("${RESULT}")
     endforeach()
     # Several files can have the same header.
-    foreach(LIST FUNCTIONS OPENED FIELDS CALLS TAKEN SWAPPABLE IGNORABLE)
+    foreach(LIST FUNCTIONS OPENED FIELDS CALLS TAKEN SWAPPABLE IGNORABLE THROWN)
         list(REMOVE_DUPLICATES ${LIST})
     endforeach()
     foreach(NUMBER RANGE 1 ${NARROW_COUNT})
@@ -1677,6 +1921,8 @@ macro(functions)
     check_flags()
     check_swappable()
     check_results()
+    check_returned_errors()
+    check_thrown()
     check_fields()
     check_interfaces()
 

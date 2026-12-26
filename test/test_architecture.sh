@@ -1182,6 +1182,109 @@ arch_policy(FUNCTION audio_resize SWAPPABLE_PARAMETERS OFF BECAUSE test)' &&
      last audio/include/kit/audio.h 'void audio_resize(int width, int height);' &&
      last audio/src/audio.c 'void audio_resize(int width, int height) { (void)width; (void)height; }'" "!warning"
 
+# ---- How failure is reported -------------------------------------------------
+
+check "errors that are returned in another way" pass "" \
+    "policy 'arch_policy(GLOBAL ERROR_STYLE RETURNS \"*_stage\" WARN)
+arch_policy(SUBSYSTEM panel ERROR_STYLE RETURNS std::expected Verdict WARN BECAUSE test)' &&
+     last audio/include/kit/audio.h '#include <stdbool.h>
+enum audio_stage { AUDIO_DONE };
+enum audio_error { AUDIO_BAD };
+typedef enum audio_stage audio_step;
+enum audio_stage audio_one(void);
+audio_step audio_two(void);
+bool audio_three(void);
+enum audio_error audio_four(void);
+const enum audio_error* audio_five(void);' && last audio/src/audio.c 'enum audio_error audio_six(void);
+enum audio_error audio_six(void) { return AUDIO_BAD; }' &&
+     last panel/include/panel/panel.hpp 'namespace panel {
+struct Verdict {};
+struct LoadResult {};
+Verdict judge();
+const LoadResult& last();
+class Store { public: LoadResult load(int x); LoadResult load(char x); private: LoadResult secret(); };
+}' && last card/src/driver.h 'struct Verdict { int x; }; struct Verdict card_judge(void);'" \
+    "audio/include/kit/audio.h:17: warning: audio_four returns audio_error, but audio should return *_stage for errors [error-style]" \
+    "panel.hpp:11: warning: panel::Store::load returns LoadResult, but panel should return std::expected or Verdict for errors [" \
+    "1. Return std::expected or Verdict instead." "error-style | audio:audio_four | returns audio_error |" \
+    "Architecture warnings: 2, notes: 0" LAST
+throws='#include <new>
+#include <stdexcept>
+namespace panel {
+struct Own : std::invalid_argument { using std::invalid_argument::invalid_argument; };
+struct Other {};
+enum class Code { BAD };'
+check "throwing something else" pass "" \
+    "policy 'arch_policy(GLOBAL ERROR_STYLE THROWS std::invalid_argument WARN)' && last panel/src/panel.cpp '$throws
+void fine(int x) { if (x > 1) { throw std::invalid_argument(\"x\"); } throw Own(\"x\"); }
+void bad_one() { throw std::runtime_error(\"x\"); }
+void bad_two() { throw Code::BAD; }
+void bad_three() { throw 3; }
+void bad_four() { Other other; throw other; }
+void bad_five() { try { fine(1); } catch (const std::bad_alloc& e) { throw; } }
+void bad_six() { try { auto f = [] { throw Other(); }; f(); } catch (...) {} }
+void bad_seven() { try { throw std::runtime_error(\"x\"); } catch (const std::logic_error& e) {} }
+template <class T> void bad_eight(T t) { throw t; }
+void use() { bad_eight(Other()); bad_eight(Own(\"x\")); }
+}' && last panel/include/panel/panel.hpp '#include <stdexcept>
+inline void in_header() { throw std::out_of_range(\"x\"); }'" \
+    "panel/src/panel.cpp:12: warning: panel::bad_one throws std::runtime_error, but panel should only throw std::invalid_argument [error-style]" \
+    "panel::bad_two throws Code," "panel::bad_three throws something that isn't a class," \
+    "panel::bad_four throws Other," "panel.cpp:16: warning: panel::bad_five passes on std::bad_alloc," \
+    "1. Catch it here, and add what the caller needs to know. Throw std::invalid_argument instead, or a type that derives from it." \
+    "panel::bad_six throws Other," "panel::bad_seven throws std::runtime_error," "panel::bad_eight throws Other," \
+    "panel.hpp:7: warning: in_header throws std::out_of_range," "!panel::fine throws" \
+    "error-style | panel:panel::bad_one | throws std::runtime_error |" \
+    "Architecture warnings: 9, notes: 0" LAST
+check "throwing what is agreed" pass "" \
+    "policy 'arch_policy(GLOBAL ERROR_STYLE THROWS \"std::*_argument\" Code WARN)' && last panel/src/panel.cpp '$throws
+void one() { throw Own(\"x\"); }
+void two() { throw Code::BAD; }
+void three() { try { one(); } catch (...) { throw; } }
+void four() { try { one(); } catch (const Own& e) { throw; } }
+void five() { try { throw Other(); } catch (...) {} }
+void six() { try { throw std::runtime_error(\"x\"); } catch (const Other& o) {} catch (const std::exception& e) {} }
+void seven() { try { try { one(); } catch (const std::bad_alloc& e) { throw; } } catch (const std::exception& e) {} }
+void eight() { throw; }
+}'" "!warning"
+check "throwing where nothing may" build "" \
+    "policy 'arch_policy(GLOBAL ERROR_STYLE RETURNS \"{Subsystem}Status\" THROWS NOTHING FAIL)' &&
+     last panel/src/panel.cpp 'void one() { throw 1; }
+void two() { try { one(); } catch (...) { throw; } }'" \
+    "error: one throws something that isn't a class, but panel should throw nothing [error-style]" \
+    "1. Return PanelStatus instead." "!two throws" "!two passes"
+check "throwing in subsystems that differ" pass "" \
+    "policy 'arch_policy(GLOBAL ERROR_STYLE THROWS NOTHING WARN)
+arch_policy(SUBSYSTEM panel ERROR_STYLE THROWS int* std::exception WARN BECAUSE test)' &&
+     last panel/src/panel.cpp '#include <stdexcept>
+void one() { throw std::runtime_error(\"x\"); }' && last rates/include/kit/rates.h '#ifdef __cplusplus
+inline void two() { throw 1; }
+#endif'" \
+    "warning: two throws something that isn't a class, but rates should throw nothing [" \
+    "Architecture warnings: 1, notes: 0" LAST
+check "an error that is returned where they are thrown" pass "" \
+    "policy 'arch_policy(GLOBAL ERROR_STYLE RETURNS NOTHING THROWS std::exception WARN)' &&
+     last panel/include/panel/panel.hpp 'struct LoadResult {}; LoadResult load(); bool good();'" \
+    "warning: load returns LoadResult, but panel should return no errors [" "1. Throw std::exception instead." \
+    "Architecture warnings: 1, notes: 0" LAST
+check "results of the types for errors" pass "" \
+    "policy '$ignorable
+arch_policy(GLOBAL ERROR_STYLE RETURNS \"*_stage\" WARN)' && last audio/include/kit/audio.h 'enum audio_stage { AUDIO_DONE };
+enum audio_stage audio_next(void);'" \
+    "audio_next returns audio_stage, and nothing tells" "Architecture warnings: 1, notes: 0" LAST
+check "no clang-query for errors" pass "-DCLANG_QUERY_EXECUTABLE=" \
+    "policy 'arch_policy(GLOBAL ERROR_STYLE RETURNS bool THROWS NOTHING WARN)' &&
+     last audio/include/kit/audio.h 'enum audio_error { AUDIO_BAD }; enum audio_error audio_fail(void);'" \
+    "as clang-query wasn't found: ERROR_STYLE [unchecked]" "audio_fail returns audio_error," LAST
+check "no clang-query, and errors are only returned" pass "-DCLANG_QUERY_EXECUTABLE=" \
+    "policy 'arch_policy(GLOBAL ERROR_STYLE RETURNS bool WARN)'" "!warning"
+check "an accepted error" pass "" \
+    "policy 'arch_policy(GLOBAL ERROR_STYLE THROWS NOTHING WARN)' && mkdir -p conf &&
+     echo 'error-style | panel:one | throws int_error | its caller catches it' > conf/architecture_accepted.txt &&
+     last panel/src/panel.cpp 'struct int_error {}; struct other_error {};
+void one(int x) { if (x > 1) { throw int_error(); } throw other_error(); }'" \
+    "one throws other_error," "!one throws int_error" "Architecture warnings: 1, notes: 0" LAST
+
 # ---- Namespaces --------------------------------------------------------------
 
 own_space="arch_policy(GLOBAL OWN_NAMESPACE WARN)"
@@ -1563,6 +1666,27 @@ int audio_mix' && $show_page" 'Blends sound.' '`audio_fade()`' "!Mixes sound"
 
 check "names without a pattern" configure "" \
     'policy "arch_policy(GLOBAL PUBLIC_NAMES WARN)"' "PUBLIC_NAMES) needs at least one pattern"
+check "a style for errors without anything" configure "" \
+    'policy "arch_policy(GLOBAL ERROR_STYLE WARN)"' "ERROR_STYLE) needs RETURNS or THROWS, or both"
+check "a style for errors without RETURNS" configure "" \
+    'policy "arch_policy(GLOBAL ERROR_STYLE bool THROWS NOTHING WARN)"' \
+    "ERROR_STYLE): types have to come after RETURNS or THROWS: bool"
+check "a style for errors without types" configure "" \
+    'policy "arch_policy(GLOBAL ERROR_STYLE RETURNS THROWS NOTHING WARN)"' "ERROR_STYLE): RETURNS needs types, or NOTHING"
+check "a style for errors with nothing and something" configure "" \
+    'policy "arch_policy(GLOBAL ERROR_STYLE THROWS NOTHING int WARN)"' "THROWS has NOTHING, so it can't have types as well"
+check "another style for errors without a reason" configure "" \
+    'policy "arch_policy(GLOBAL ERROR_STYLE THROWS NOTHING WARN)
+arch_policy(SUBSYSTEM panel ERROR_STYLE THROWS std::exception WARN)"' \
+    "ERROR_STYLE) isn't the same as what applies more widely, so it needs BECAUSE"
+check "the same style for errors" pass "" \
+    'policy "arch_policy(GLOBAL ERROR_STYLE THROWS NOTHING RETURNS bool WARN)
+arch_policy(SUBSYSTEM panel ERROR_STYLE RETURNS bool THROWS NOTHING FAIL)"' "!warning" "!error:"
+check "no style for errors" pass "" \
+    'policy "arch_policy(GLOBAL ERROR_STYLE THROWS NOTHING FAIL)
+arch_policy(SUBSYSTEM panel ERROR_STYLE OFF BECAUSE test)" && last panel/src/panel.cpp "void one() { throw 1; }"' "!error:"
+check "a style for errors for one function" configure "" \
+    'policy "arch_policy(FUNCTION one ERROR_STYLE THROWS NOTHING WARN)"' "ERROR_STYLE can't be for a FUNCTION"
 check "a pattern with an unknown part" configure "" \
     'policy "arch_policy(GLOBAL FILE_NAMES \"{snake_case}.c\" WARN)"' \
     "FILE_NAMES): there is no {snake_case}. There are {subsystem}, {library}"
