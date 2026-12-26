@@ -1,7 +1,8 @@
 #!/bin/sh
 #
-# Runs check-quick or check-full (see staticAnalysis.cmake) and prints only
-# what needs attention, with one line for each finding.
+# Runs check-quick or check-full (see staticAnalysis.cmake) or check-architecture
+# (see architecture.cmake) and prints only what needs attention, with one line for
+# each finding, or a few for the architecture. Also prints the metrics history.
 #
 # Unlike the check-full target, `check full` tests the sanitized build even if
 # there are findings, so that neither hides the other's results.
@@ -9,46 +10,118 @@
 usage() {
     cat <<'EOF'
 usage: check [quick|full] [--all] [-B <build directory>]
+       check architecture [--all] [--start] [-B <build directory>]
+       check history [<subsystem>] [--all] [--csv] [--fill [<number>]]
+                     [-B <build directory>]
 
-  quick  for use between edits (default)
-  full   everything, including the tests in a sanitized build
-  --all  list every finding, not just the first 20
-  -B     the build directory (default: the one add_git_hooks() has recorded,
-         or else <project>/build)
+  quick         for use between edits (default)
+  full          everything, including the tests in a sanitized build
+  architecture  the project's architecture policies
+  history       the metrics of the last 20 commits that have been measured
+  --all         list every finding or commit, not just the first 20
+  --start       leave the architecture warnings that there are now, and the errors
+                about limits, for later, in a project that has no history yet
+  --csv         print every number on a line of its own, for other tools
+  --fill        first measure those of the last commits (default: 20) that haven't
+                been, by building each in a separate directory
+  -B            the build directory (default: the one add_git_hooks() has recorded,
+                or else <project>/build)
+
+Uses every core, or as many as the environment variable CMAKEITSO_JOBS says.
 
 Exits with 0 if there is nothing to report, 1 if there are findings, and 2 if
 the check itself could not finish.
 EOF
 }
 
-project=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd) || exit 2
+# The hooks also use these:
+#
+#   --if-used        do nothing if the project doesn't have this check
+#   --note <file>    write what the history should have about these files to it
+#   --then <text>    print this after any findings, as what happens because of them
+#   --refused        print that in any case, as another check has findings
+#   --staged <file>  for a commit from this index: findings in files with nothing
+#                    staged are shown, but aren't a reason to fail
+
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 2
+project=$(CDPATH='' cd -- "$here/.." && pwd) || exit 2
 kind=quick
 limit=20
+start=
+csv=
+fill=
+only=
+if_used=
+note=
+then=
+refused=
+staged=
+
+# Prints the directory of the project that the build directory $1 is for, unless that
+# is this one. A copy of a repository brings along where the original is built.
+other_project() {
+    home=$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$1/CMakeCache.txt")
+    real=$(CDPATH='' cd -- "$home" 2>/dev/null && pwd -P)
+    top=$(git -C "$project" rev-parse --show-toplevel 2>/dev/null) ||
+        top=$(CDPATH='' cd -- "$project" && pwd -P)
+    case $real/ in
+    "$top"/*) ;;
+    *) echo "$home" ;;
+    esac
+}
+
 build=$project/build
+is_given=
 recorded=$(git -C "$project" rev-parse --absolute-git-dir 2>/dev/null)/cmakeitso-build-dir
 if [ -f "$recorded" ]; then
     read -r recorded <"$recorded"
-    [ -f "$recorded/CMakeCache.txt" ] && build=$recorded
+    [ -f "$recorded/CMakeCache.txt" ] && [ -z "$(other_project "$recorded")" ] &&
+        build=$recorded
 fi
 while [ $# -gt 0 ]; do
     case $1 in
-    quick | full) kind=$1 ;;
+    quick | full | architecture | history) kind=$1 ;;
     --all) limit=0 ;;
-    -B)
+    --start) start=1 ;;
+    --csv) csv=1 ;;
+    --if-used) if_used=1 ;;
+    --refused) refused=1 ;;
+    --fill)
+        fill=20
+        case ${2:-} in
+        *[!0-9]* | '') ;;
+        *)
+            fill=$2
+            shift
+            ;;
+        esac
+        ;;
+    -B | --note | --then | --staged)
         if [ $# -lt 2 ]; then
             usage >&2
             exit 2
         fi
+        case $1 in
+        -B)
+            build=$(CDPATH='' cd -- "$2" && pwd) || exit 2
+            is_given=1
+            ;;
+        --note) note=$2 ;;
+        --then) then=$2 ;;
+        --staged) staged=$2 ;;
+        esac
         shift
-        build=$(CDPATH='' cd -- "$1" && pwd) || exit 2
         ;;
     -h | --help)
         usage
         exit 0
         ;;
     *)
-        usage >&2
-        exit 2
+        if [ "$kind" != history ] || [ -n "$only" ] || [ "${1#-}" != "$1" ]; then
+            usage >&2
+            exit 2
+        fi
+        only=$1
         ;;
     esac
     shift
@@ -57,6 +130,332 @@ done
 if [ ! -f "$build/CMakeCache.txt" ]; then
     echo "$build is not configured; run: cmake -S $project -B $build" >&2
     exit 2
+fi
+if [ -z "$is_given" ]; then
+    other=$(other_project "$build")
+    if [ -n "$other" ]; then
+        echo "$build is for another project, $other. Delete it, then run: cmake -S $project -B $build" >&2
+        exit 2
+    fi
+fi
+case ${CMAKEITSO_JOBS:-0} in
+0 | *[!0-9]*) cores=$(getconf _NPROCESSORS_ONLN) ;;
+*) cores=$CMAKEITSO_JOBS ;;
+esac
+
+# Prints the log without the lines that only show progress.
+messages() {
+    grep -vE '^\[ *[0-9]+(/[0-9]+|%)\] ' "$log"
+}
+
+# Prints the first findings from its input, and how many more there are of each
+# kind. The errors come last, as that is what is seen first, but the others are left
+# out before them. Indented lines belong to the finding above them, and explain it,
+# which they only do once.
+shorten() {
+    awk -v limit="$limit" '
+        function kind(i) {
+            return match(head[i], /\[[^][]*\]$/) ? substr(head[i], RSTART) : "[other]"
+        }
+        function explain(i, part) {
+            if (part ~ /^    (Why|Instead|Do one of these)/) {
+                if ((kind(i), is_error[i], part) in given) return
+                given[kind(i), is_error[i], part] = 1
+            }
+            printf "%s", part
+        }
+        function show(i, lines, line_count, part, j) {
+            print head[i]
+            line_count = split(rest[i], lines, "\n")
+            for (j = 1; j < line_count; j++) {
+                if (lines[j] ~ /^    [^ ]/) {
+                    explain(i, part)
+                    part = ""
+                }
+                part = part lines[j] "\n"
+            }
+            explain(i, part)
+        }
+        !/^ / || count == 0 {
+            head[++count] = $0
+            is_error[count] = /: error: /
+            errors += is_error[count]
+            next
+        }
+        { rest[count] = rest[count] $0 "\n" }
+        END {
+            room = limit == 0 ? count : limit
+            others = room > errors ? room - errors : 0
+            for (i = 1; i <= count; i++) {
+                if (is_error[i] ? room-- > 0 : others-- > 0) {
+                    if (is_error[i]) last[++last_count] = i
+                    else show(i)
+                    continue
+                }
+                if (!(kind(i) in more)) kinds[++kind_count] = kind(i)
+                more[kind(i)]++
+                more_count++
+            }
+            if (more_count > 0) {
+                printf "%d more:", more_count
+                for (i = 1; i <= kind_count; i++)
+                    printf " %d %s", more[kinds[i]], kinds[i]
+                print " (--all lists them)"
+            }
+            for (i = 1; i <= last_count; i++) show(last[i])
+        }'
+}
+
+# Says what happens because of the findings, if a hook has asked for that.
+print_then() {
+    [ -z "$then" ] || echo "$then"
+}
+
+# Runs git for a commit from the index $staged, in the directory that findings are
+# relative to.
+git_staged() {
+    home=$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$build/CMakeCache.txt")
+    GIT_INDEX_FILE=$staged git -C "$home" -c core.quotePath=off "$@"
+}
+
+# For a commit: puts the findings in the file $1 in $1.others if they are in a file
+# with nothing staged, and else in $1.mine. Prints how many errors and warnings the
+# last one has. One about a whole subsystem or a policy isn't in a source file, so it
+# always counts, and so does one that names a staged file besides its own.
+separate() {
+    : >"$1.mine" && : >"$1.others" || return
+    git_staged diff --cached --name-only --no-renames --relative >"$1.staged"
+    awk -v mine="$1.mine" -v others="$1.others" '
+        function names(text, name, at, before, after) {
+            while ((at = index(text, name)) > 0) {
+                before = at == 1 ? "" : substr(text, at - 1, 1)
+                after = substr(text, at + length(name), 1)
+                if (before !~ /[A-Za-z0-9_.\/-]/ && after !~ /[A-Za-z0-9_\/-]/) return 1
+                text = substr(text, at + length(name))
+            }
+            return 0
+        }
+        FILENAME == ARGV[1] { staged[$0]; next }
+        !/^ / {
+            place = $0
+            sub(/:([0-9]+:| (error|warning|note): ).*$/, "", place)
+            is_mine = place !~ /\.(c|cc|cpp|cxx|h|hh|hpp|hxx|inl|inc)$/
+            for (name in staged) if (!is_mine) is_mine = names($0, name)
+            if (is_mine && /: error: /) errors++
+            else if (is_mine) warnings++
+        }
+        { print >(is_mine ? mine : others) }
+        END { print errors + 0, warnings + 0 }' "$1.staged" "$1"
+}
+
+# For a commit: lists the reasons for keeping findings that it adds to the file $1.
+list_reasons() {
+    [ -n "$staged" ] || return 0
+    reasons=$(git_staged diff --cached --unified=0 --no-color --no-ext-diff -- "$1" \
+        2>/dev/null | sed -n 's/^+\([^+#].*\)$/  \1/p')
+    [ -z "$reasons" ] || printf '%s\n' "This commit adds reasons to $1:" "$reasons"
+}
+
+# Prints the findings in the file $1, which has $errors errors and $warnings
+# warnings. For a commit, those that don't count come first. Sets open to how many
+# do. $2 is what the build couldn't check because of them, if there is any.
+print_findings() {
+    open=$((errors + warnings))
+    if [ -n "$staged" ] && [ $open -gt 0 ]; then
+        separate "$1" >"$1.counts" || return
+        read -r mine_errors mine_warnings <"$1.counts"
+        open=$((mine_errors + mine_warnings))
+        if [ ! -s "$1.others" ]; then
+            :
+        elif [ $open -eq 0 ] && [ -n "$2" ]; then
+            open=1
+            echo "In files with nothing staged, but the rest can't be checked because of these:"
+        else
+            echo "In files with nothing staged, so these only stop the push:"
+        fi
+        shorten <"$1.others"
+        if [ -s "$1.others" ] && [ -s "$1.mine" ]; then
+            echo "For this commit:"
+        fi
+        shorten <"$1.mine"
+    else
+        shorten <"$1"
+    fi
+}
+
+# ---- The architecture --------------------------------------------------------
+
+# Prints what the compiler, the linker or CMake has said about what stopped the
+# build, from the log. The architecture checks don't print their errors in there.
+print_obstacle() {
+    if grep -q '^-- Configuring incomplete' "$log"; then
+        messages | grep -vE '^(-- |ninja: |g?make(\[[0-9]+\])?: )'
+        return
+    fi
+    messages | awk '
+        # How the checks stop before CMake 3.29.
+        held != "" {
+            was = held
+            held = ""
+            if (/^  Stopped by the compiler or the architecture policies/) { is_ours = 1; next }
+            text = text was "\n"
+        }
+        is_ours && /^(  .*|Call Stack.*|)$/ { next }
+        { is_ours = 0 }
+        /^CMake Error at .*architecture[A-Za-z]*\.cmake:/ { held = $0; stops = 1; next }
+        /^FAILED: / { is_command = 1; next }
+        is_command { is_command = 0; next }
+        /^ninja: build stopped/ || /^g?make(\[[0-9]+\])?: (\*\*\* (\[|Waiting)|Target .* not remade|(Entering|Leaving) directory)/ { next }
+        /(^|[^[:alnum:]_])([Ee]rror|ERROR)( [0-9]+)?:|undefined reference|[Nn]o rule|cannot find|[Nn]o such file|[Kk]illed|terminated|Segmentation fault/ { stops = 1 }
+        { text = text $0 "\n" }
+        END { if (stops) printf "%s", text }'
+}
+
+# This has to be the last thing that is printed.
+close() {
+    echo "DO NOT IGNORE WARNINGS: Either fix or suppress them but YOU MUST JUSTIFY YOUR CHOICE"
+}
+
+# Runs one of the checks in architectureCheck.cmake.
+run_check() {
+    check=$1
+    shift
+    cmake "-DCHECK=$check" "-DSETTINGS=$build/architecture/settings.cmake" "$@" \
+        -P "$here/architectureCheck.cmake"
+}
+
+check_architecture() {
+    results=$build/architecture
+    state=$results/state.txt
+    if [ -n "$if_used" ] && [ ! -f "$state" ]; then
+        [ -z "$refused" ] || print_then
+        return 0
+    fi
+    if [ "$(cat "$state" 2>/dev/null)" = off ]; then
+        echo "The architecture policies are turned off in $build. Turn them on with:"
+        echo "  cmake -B $build -DARCHITECTURE_ENFORCE=ON"
+        print_then
+        return 1
+    fi
+    log=$results/log.txt
+    mkdir -p "$results" || return 2
+    build_architecture || return 2
+    if [ $status -ne 0 ] && [ "$errors" -eq 0 ] && [ -z "$obstacle" ]; then
+        # What stopped it is known since then, such as from an earlier commit that had
+        # to be built to compare with.
+        build_architecture || return 2
+    fi
+    if [ $status -ne 0 ] && [ "$errors" -eq 0 ] && [ "$warnings" -eq 0 ] && [ -z "$obstacle" ]; then
+        obstacle=$(messages)
+    fi
+    result=0
+    if [ -n "$obstacle" ]; then
+        echo "check-architecture could not finish:"
+        echo "$obstacle" | awk -v limit="$limit" '
+            limit == 0 || NR <= 60 { print }
+            END { if (limit != 0 && NR > 60) print "... and " NR - 60 " more lines" }'
+        echo "Log: $log"
+        result=2
+    fi
+    if [ -f "$results/result.txt" ]; then
+        list_reasons "$accepted_name"
+        tail -n +2 "$results/result.txt" >"$results/shown.txt"
+        print_findings "$results/shown.txt" "$unchecked"
+        if [ $open -gt 0 ] && [ $result -eq 0 ]; then
+            result=1
+        fi
+        if [ -z "$obstacle" ] || [ "$errors" -gt 0 ] || [ "$warnings" -gt 0 ]; then
+            cat "$results/totals.txt"
+        fi
+    fi
+    if [ $result -ne 0 ] || [ -n "$refused" ]; then
+        print_then
+    elif [ -n "$note" ] && [ -f "$results/note.txt" ]; then
+        cp "$results/note.txt" "$note"
+    fi
+    [ "$warnings" -eq 0 ] || close
+    return $result
+}
+
+# Builds check-architecture. Sets status to how that ended, errors and warnings to how
+# many findings there are, unchecked to whether they have kept it from checking
+# everything, and obstacle to what else has stopped it.
+build_architecture() {
+    # An old result must not be taken for this run's.
+    rm -f "$results/result.txt" "$results/note.txt" || return 1
+
+    # Finds everything that is wrong in one go, rather than stopping at the first.
+    case $(grep '^CMAKE_GENERATOR:' "$build/CMakeCache.txt") in
+    *Ninja*) keep_going='-k 0' ;;
+    *Makefiles*) keep_going=-k ;;
+    *) keep_going= ;;
+    esac
+    # shellcheck disable=SC2086 # These are several arguments.
+    ARCHITECTURE_QUIET=1 cmake --build "$build" --target check-architecture \
+        --parallel "$cores" ${keep_going:+-- $keep_going} >"$log" 2>&1
+    status=$?
+    obstacle=
+    if [ $status -ne 0 ]; then
+        obstacle=$(print_obstacle)
+    fi
+    if [ ! -f "$results/result.txt" ] && [ -f "$results/settings.cmake" ]; then
+        # Something stopped the build. The findings say so if it was a policy.
+        incomplete=findings
+        [ -z "$obstacle" ] || incomplete=build
+        if grep -q '^-- Configuring incomplete' "$log"; then
+            incomplete=configure
+            if grep -q 'Problems with the architecture, listed above' "$log"; then
+                obstacle=
+            else
+                incomplete=
+            fi
+        fi
+        [ -z "$incomplete" ] ||
+            ARCHITECTURE_QUIET=1 run_check check "-DIS_INCOMPLETE=$incomplete" >>"$log" 2>&1
+    fi
+
+    errors=0
+    warnings=0
+    unchecked=
+    if [ -f "$results/result.txt" ]; then
+        read -r errors warnings unchecked accepted_name <"$results/result.txt"
+        [ "$unchecked" != 0 ] || unchecked=
+    fi
+}
+
+case $kind in
+architecture)
+    if [ -n "$start" ]; then
+        # Lets errors pass that can be left for later, also those while configuring.
+        export ARCHITECTURE_STARTING=1
+        cmake "$build" >/dev/null 2>&1
+        # Without this, what is recorded could be out of date.
+        output=$(check_architecture)
+        if [ $? -eq 2 ]; then
+            echo "$output"
+            exit 2
+        fi
+        run_check start
+        exit
+    fi
+    check_architecture
+    exit
+    ;;
+history)
+    if [ ! -f "$build/architecture/settings.cmake" ]; then
+        echo "There is no history, as the project has no subsystems (see architecture.cmake)" >&2
+        exit 2
+    fi
+    [ "$limit" -ne 0 ] || limit=1000
+    run_check history "-DCOUNT=$limit" "-DCSV=$csv" "-DFILL=$fill" "-DONLY=$only"
+    exit
+    ;;
+esac
+
+# ---- The static analysis -----------------------------------------------------
+
+if [ -n "$if_used" ] && [ ! -f "$build/static-analysis/$kind-results.txt" ]; then
+    exit 0
 fi
 
 results=$build/static-analysis
@@ -68,40 +467,19 @@ mkdir -p "$results" || exit 2
 rm -f "$summary" "$report" || exit 2
 
 STATIC_ANALYSIS_QUIET=1 cmake --build "$build" --target "check-$kind" \
-    --parallel "$(getconf _NPROCESSORS_ONLN)" >"$log" 2>&1
+    --parallel "$cores" >"$log" 2>&1
 status=$?
-
-# Prints the log without the lines that only show progress.
-messages() {
-    grep -vE '^\[ *[0-9]+(/[0-9]+|%)\] ' "$log"
-}
-
-# Prints the first findings from its input, then how many more there are of
-# each kind. Indented lines belong to the finding above them.
-shorten() {
-    awk -v limit="$limit" '
-        !/^ / { count++ }
-        limit == 0 || count <= limit { print; next }
-        /^ / { next }
-        {
-            kind = match($0, /\[[^][]*\]$/) ? substr($0, RSTART) : "[other]"
-            if (!(kind in more)) kinds[++kind_count] = kind
-            more[kind]++
-        }
-        END {
-            if (limit == 0 || count <= limit) exit
-            printf "%d more:", count - limit
-            for (i = 1; i <= kind_count; i++)
-                printf " %d %s", more[kinds[i]], kinds[i]
-            print " (--all lists them)"
-        }'
-}
 
 findings=0
 left_out=0
+open=0
 if [ -f "$summary" ]; then
     read -r findings left_out reviewed <"$summary"
-    tail -n +2 "$summary" | shorten
+    list_reasons "$reviewed"
+    tail -n +2 "$summary" >"$results/$kind-shown.txt"
+    errors=$findings
+    warnings=0
+    print_findings "$results/$kind-shown.txt" ""
 elif [ $status -eq 0 ]; then
     echo "check-$kind wrote no summary" >&2
     status=2
@@ -135,4 +513,4 @@ fi
 if [ $status -ne 0 ]; then
     exit 2
 fi
-[ "$findings" -eq 0 ]
+[ $open -eq 0 ]

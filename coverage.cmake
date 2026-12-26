@@ -17,6 +17,9 @@ endfunction()
 # Always defines a `coverage` target. It produces a gcovr report into
 # OUTPUT_DIR when instrumentation is enabled, and otherwise reports why
 # not and exits non-zero.
+#
+# In a project with subsystems, it also adds the totals to the metrics history
+# (see architecture.cmake), if the files on disk are those of the last commit.
 function(add_coverage_target)
     cmake_parse_arguments(COV "" "OUTPUT_DIR" "TESTS;TARGETS;SOURCE_DIRS;DEFAULT_ON_BUILD_TYPES" ${ARGN})
     if(NOT COV_OUTPUT_DIR)
@@ -64,6 +67,21 @@ function(add_coverage_target)
         list(APPEND RUN_TESTS_COMMANDS COMMAND "$<TARGET_FILE:${TEST_EXE}>")
     endforeach()
 
+    set(HISTORY_ARGS)
+    set(HISTORY_COMMAND)
+    get_property(HAS_SUBSYSTEMS GLOBAL PROPERTY _ARCH_STARTED)
+    if(HAS_SUBSYSTEMS)
+        execute_process(COMMAND ${GCOVR_EXECUTABLE} --version OUTPUT_VARIABLE GCOVR_VERSION)
+        string(REGEX MATCH "[0-9.]+" GCOVR_VERSION "${GCOVR_VERSION}")
+        set(HISTORY_ARGS --json-summary ${COVERAGE_DIR}/summary.json)
+        set(HISTORY_COMMAND COMMAND ${CMAKE_COMMAND}
+            -DCHECK=coverage
+            -DSETTINGS=${CMAKE_BINARY_DIR}/architecture/settings.cmake
+            -DREPORT=${COVERAGE_DIR}/summary.json
+            -DTOOL=gcovr-${GCOVR_VERSION}
+            -P ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/architectureCheck.cmake)
+    endif()
+
     add_custom_target(coverage
         COMMAND ${CMAKE_COMMAND} -E make_directory ${COVERAGE_DIR}
         ${RUN_TESTS_COMMANDS}
@@ -80,7 +98,9 @@ function(add_coverage_target)
                 # rather than failing the report.
                 --gcov-ignore-parse-errors negative_hits.warn
                 --html-details ${COVERAGE_DIR}/index.html
+                ${HISTORY_ARGS}
                 --print-summary
+        ${HISTORY_COMMAND}
         WORKING_DIRECTORY ${PROJECT_BINARY_DIR}
         COMMENT "Generating coverage report"
         VERBATIM)

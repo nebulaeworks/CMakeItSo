@@ -1,0 +1,278 @@
+# Architecture policies
+
+`architecture.cmake` lets a C or C++ project say what its parts are and which design rules
+they keep to. The build checks that. Each finding says what is wrong, why it matters and
+what to do instead, for a person or an agent that has just changed the code.
+
+This page says how to start, and lists the rules. The comments in `architecture.cmake`
+have the details of each function and rule.
+
+## Getting started
+
+The project has to be in a Git repository. These examples take CMakeItSo to be in `cmake/`.
+
+1. Declare the subsystems. Each is a library target of its own:
+
+   ```cmake
+   list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+   include(architecture)
+   include("${CMAKE_CURRENT_SOURCE_DIR}/architecture_policies.cmake")
+
+   add_subsystem(wire
+       PURPOSE "Turns numbers into bytes"
+       SOURCES wire/src/wire.c
+       PUBLIC_HEADERS wire/include/wire/wire.h)
+   add_subsystem(audio
+       PURPOSE "Mixes sound"
+       SOURCES audio/src/audio.c
+       PUBLIC_HEADERS audio/include/audio/audio.h
+       DEPENDS wire)
+   ```
+
+2. Put the policies in `architecture_policies.cmake`. Start with the preset, then add what
+   only the project can know:
+
+   ```cmake
+   arch_preset(recommended)
+
+   arch_group(app  SUBSYSTEMS audio)
+   arch_group(base SUBSYSTEMS wire)
+   arch_policy(GLOBAL LAYERS app base FAIL)
+   arch_policy(GROUP base MAY_NOT_USE std_heap FAIL
+       BECAUSE "it also runs on a device without a heap"
+       INSTEAD "Have the caller pass in a buffer")
+   ```
+
+3. After the subsystems, have Git check each commit and push:
+
+   ```cmake
+   include(gitHooks)
+   add_git_hooks()
+   ```
+
+4. Build. `cmake/check architecture` prints only what needs attention.
+
+### In a project that has a lot to fix at first
+
+Run `cmake/check architecture --start` once, before the first commit with subsystems. It
+leaves these for later:
+
+- all warnings that there are
+- errors from rules with a limit, such as `MAX_FUNCTION_LINES`. They are back as soon as the
+  number goes up
+
+Other errors have to be fixed first, or need a policy with a reason. Once there is a
+history, a policy that is new or stricter shows its warnings for old code too, and so does
+adding the preset.
+
+### On a build server
+
+```sh
+git clone --recurse-submodules <url> project && cd project
+cmake -S . -B build
+cmake/check architecture -B build
+```
+
+The last one fails if there are warnings or errors. To tell what is new, it needs the
+history. Configuring fetches that, unless the hooks are turned off with `GIT_HOOKS=OFF`. It
+also needs the earlier commits, so with GitHub's `actions/checkout`, set `fetch-depth: 0`.
+Without them it compares the commit with itself, and finds nothing new.
+
+Everything uses all cores. To use fewer, set the environment variable `CMAKEITSO_JOBS` to a
+number, before configuring as well.
+
+## What the levels mean
+
+- **`FAIL`** stops the build. Fix the code, or change the policy.
+- **`WARN`** is listed at the end of each build, and blocks commits and pushes. Fix it, or
+  accept it with a reason. With `ARCHITECTURE_WARNINGS_AS_ERRORS` it stops the build too.
+- **`INFO`** is only counted. The report in the build directory has the text.
+- **`OFF`** isn't checked.
+
+A rule with a limit can have two of them, so that it warns first. The lower one comes first:
+
+```cmake
+arch_policy(GLOBAL MAX_FUNCTION_COMPLEXITY 10 WARN 15 FAIL)
+```
+
+To accept a warning, copy the line that it prints to `conf/architecture_accepted.txt`, and
+say why it is right there. It is back once things get worse. Committing such a line prints
+it, so that whoever commits sees which reasons go in.
+
+A policy can always be stricter than what would hold without it. One that is looser needs
+`BECAUSE`, also if it is `GLOBAL`. `FINAL` rules out exceptions:
+
+```cmake
+arch_policy(FUNCTION parse MAX_FUNCTION_LINES 90 FAIL BECAUSE "it is one flat switch")
+```
+
+### What stops a commit
+
+Findings in a file with nothing staged are shown, but they don't stop the commit. This also
+goes for `check quick`. They do stop the push, which looks at everything. There are two
+exceptions:
+
+- If a file doesn't compile, or an error stops the build, the rest can't be checked. So the
+  commit is refused.
+- Findings that aren't in one source file, such as those about `CMakeLists.txt`, always
+  count. So do those that name a file with something staged.
+
+## The rules
+
+- **Always** is what holds without any policy, written as in one. A number is the limit.
+- **Preset** is what `arch_preset(recommended)` adds.
+- **Needs** is the tool that the rule can't do without. A warning says so if it is missing.
+  "ctags" is Universal Ctags, "clang-query" needs clang-tidy too, and "history" means that
+  the rule compares with earlier commits.
+
+A rule with nothing under "Always" and "Preset" is off until a policy turns it on.
+
+### Boundaries
+
+| Rule                     | Always | Preset | Needs   | What it finds                                                        |
+|--------------------------|--------|--------|---------|----------------------------------------------------------------------|
+| `UNDECLARED_DEPENDENCY`  | FAIL   |        |         | Including a header of a subsystem that isn't in `DEPENDS`            |
+| `PRIVATE_HEADER`         | FAIL   |        |         | Including a header that is private to another subsystem              |
+| `PARENT_INCLUDE`         | FAIL   |        |         | Including anything by a path with `..`, or a whole path              |
+| `UNOWNED_HEADER`         | WARN   |        |         | A header next to those of several subsystems that none of them lists |
+| `NO_LOOPS`               | FAIL   |        |         | Subsystems that depend on each other in a loop                       |
+| `CALL_WITHOUT_HEADER`    | FAIL   |        | objdump | Declaring something of another subsystem by hand                     |
+| `SELF_CONTAINED_HEADERS` | FAIL   |        |         | A header that doesn't compile on its own                             |
+| `HEADERS_COMPILE_AS_CXX` |        |        |         | A C header that doesn't compile as C++                               |
+| `LINKS_ALONE`            |        | WARN   |         | A subsystem that doesn't link with only what it depends on           |
+| `EXPOSED_LIBRARY`        |        | INFO   |         | A library in `DEPENDS`, so that all users need it too                |
+| `MAX_DEPENDENCIES`       |        |        |         | Depending on too many others                                         |
+
+### Who may use what
+
+These are for the project to add, as they need its names. A name is a group from
+`arch_group()`, a subsystem or a library.
+
+| Rule            | Needs   | What it finds                                            |
+|-----------------|---------|----------------------------------------------------------|
+| `LAYERS`        |         | Using a group that comes earlier in the list             |
+| `MAY_NOT_USE`   |         | Using one of these                                       |
+| `MAY_NOT_REACH` | objdump | The same, also through other subsystems                  |
+| `MAY_ONLY_USE`  |         | Using anything but these                                 |
+| `ONLY_USED_BY`  |         | Being used by anything but these                         |
+| `MAY_USE`       |         | Nothing: it is an exception to the others, with a reason |
+
+Groups can also name files, outside headers and functions. `std_heap`, `std_io`,
+`std_exceptions`, `std_threads` and `std_time` are ready to use.
+
+### State
+
+| Rule              | Always | Preset | Needs              | What it finds                                   |
+|-------------------|--------|--------|--------------------|-------------------------------------------------|
+| `WRITABLE_GLOBAL` |        | FAIL   | objdump            | A variable that other files can change          |
+| `HIDDEN_STATE`    |        | WARN   | objdump            | A static variable that can change               |
+| `FOREIGN_WRITE`   |        | INFO   | ctags, clang-query | Changing the fields of another subsystem's type |
+| `MAX_FIELD_USERS` |        |        | ctags, clang-query | A type whose fields too many subsystems use     |
+
+### Size of functions and types
+
+| Rule                      | Always          | Preset   | Needs              | What it finds                               |
+|---------------------------|-----------------|----------|--------------------|---------------------------------------------|
+| `MAX_FUNCTION_LINES`      | 50 WARN 60 FAIL |          | clang-tidy         | A long function                             |
+| `MAX_FUNCTION_COMPLEXITY` | 15 FAIL         |          | clang-tidy         | A function that is hard to follow           |
+| `MAX_ROUTING_COMPLEXITY`  |                 | 50% WARN | ctags, clang-query | The same, for one that has helpers          |
+| `MAX_FUNCTION_NESTING`    | 4 FAIL          |          | clang-tidy         | Conditions and loops deep inside each other |
+| `MAX_FUNCTION_PARAMETERS` | 5 FAIL          |          | clang-tidy         | Many parameters                             |
+| `MAX_CLASS_LINES`         | 300 FAIL        |          | ctags              | A long class, struct or union               |
+| `MAX_CLASS_METHODS`       | 20 FAIL         |          | ctags              | Many methods                                |
+| `MAX_CLASS_FIELDS`        | 15 FAIL         |          | ctags              | Many fields                                 |
+| `MAX_INHERITANCE_DEPTH`   | 3 FAIL          |          | ctags              | Many classes above one                      |
+
+A function that leaves its steps to helpers should be easy to follow itself. So the more
+helpers it has, the lower the limit of `MAX_ROUTING_COMPLEXITY`. Helpers are functions of
+the same subsystem that only this one calls, apart from public and shared ones. The limit
+follows that of `MAX_FUNCTION_COMPLEXITY`, down to half of it at 4 helpers:
+
+| `MAX_FUNCTION_COMPLEXITY` | 1 helper | 2 helpers | 3 helpers | 4 or more |
+|---------------------------|----------|-----------|-----------|-----------|
+| 10                        | 9        | 8         | 6         | 5         |
+| 15                        | 13       | 11        | 9         | 8         |
+| 20                        | 18       | 15        | 13        | 10        |
+
+`arch_policy(GLOBAL MAX_ROUTING_COMPLEXITY 60% WARN HELPERS 6)` makes that 60% at 6 helpers.
+It is looser, so in a project with the preset it needs `BECAUSE`. A function that has its own
+`MAX_FUNCTION_COMPLEXITY` with a reason is left alone.
+
+No limit can tell good steps from a long function that was cut into `part_1` to `part_4`.
+What is left of that one is short and simple, so nothing reports it. It takes a reader to
+see that such names say nothing.
+
+### Interfaces
+
+| Rule                     | Always | Preset          | Needs              | What it finds                                            |
+|--------------------------|--------|-----------------|--------------------|----------------------------------------------------------|
+| `MAX_PUBLIC_FUNCTIONS`   |        | 15 WARN 25 FAIL | ctags              | A subsystem that offers many functions                   |
+| `MAX_API_DENSITY`        |        |                 | ctags              | One that offers a lot for its size, so it hides little   |
+| `API_GROWTH`             |        | INFO            | ctags, history     | More public functions than before                        |
+| `UNUSED_API`             |        | INFO            | ctags              | A public function or type that no one else uses          |
+| `COULD_BE_PRIVATE`       |        | WARN            | ctags, clang-query | A function that others can call, but only its file does  |
+| `ONLY_USED_BY_ONE_CLASS` |        | INFO            | ctags, clang-query | A function that others can call, but only one class does |
+| `BELONGS_ELSEWHERE`      |        | INFO            | ctags, clang-query | A public function that only one other subsystem calls    |
+| `UNDOCUMENTED_API`       |        | WARN            | ctags              | A public function or type without a comment              |
+| `BOOLEAN_PARAMETER`      |        | INFO            | ctags              | A bool among other parameters                            |
+| `PUBLIC_FIELDS`          |        |                 | ctags              | A public type with public fields                         |
+| `SINGLE_IMPLEMENTATION`  |        | INFO            | ctags              | An interface that one class implements                   |
+
+There is no rule against functions with a single caller. Most of them are the steps that
+the limits for functions ask for. `BELONGS_ELSEWHERE` leaves out subsystems that only one
+other uses, as it would list all that they offer.
+
+### Repetition and change
+
+| Rule                  | Always | Preset  | Needs   | What it finds                             |
+|-----------------------|--------|---------|---------|-------------------------------------------|
+| `MAX_COPIED_LINES`    |        | 10 WARN |         | Copied code, also with other names        |
+| `REPEATED_DEFINITION` |        | INFO    | ctags   | A type or constant that two files define  |
+| `NEW_DEPENDENCY`      |        | WARN    | history | A subsystem that depends on something new |
+| `NEW_SUBSYSTEM`       |        | WARN    | history | A new subsystem                           |
+
+### Names and places
+
+These take patterns, such as `{subsystem}_{lower_case}` or `libs/{library}/src/*`, so they
+are for the project to add.
+
+| Rule                    | Always | Preset | Needs | What it finds                                          |
+|-------------------------|--------|--------|-------|--------------------------------------------------------|
+| `PUBLIC_NAMES`          |        |        | ctags | Public functions, types and variables with other names |
+| `PUBLIC_CONSTANT_NAMES` |        |        | ctags | The same for constants and macros                      |
+| `FILE_NAMES`            |        |        |       | Files with other names                                 |
+| `SOURCE_PATHS`          |        |        |       | Source files in other places                           |
+| `PUBLIC_HEADER_PATHS`   |        |        |       | Public headers in other places                         |
+| `PRIVATE_HEADER_PATHS`  |        |        |       | Shared and private headers in other places             |
+
+## A page about the project
+
+```sh
+cmake --build build --target architecture-page
+```
+
+This writes `build/architecture/architecture.md`, with a diagram of what depends on what,
+and what each subsystem is for, uses and offers. GitHub and GitLab draw the diagram.
+
+## The history
+
+Each commit that the hooks have checked gets the metrics of its subsystems, so that later
+ones can be compared with it. `cmake/check history` prints them. They are in Git notes, which
+has consequences:
+
+- `git log` and most websites don't show them.
+- They are pushed and fetched with the branches, so they are as public as the repository.
+- A commit that was made without the hooks has none. `cmake/check history --fill` adds them.
+
+## What it can't see
+
+- It checks files that are compiled as part of a subsystem. Other targets, such as programs
+  and tests, may use anything. `check architecture` names the project's libraries that aren't
+  subsystems.
+- A header outside of the directories of all subsystems counts as someone else's. If it
+  comes in through an include directory, nothing checks who uses it.
+- Which functions are used comes from the objects, so what the optimizer has removed, or a
+  template or macro that leaves nothing behind, isn't seen.
+- Nobody can tell what calls a virtual function, or one whose address is taken. The rules
+  about who calls a function leave those out.
+- Only Ninja and Makefiles can check what files include.

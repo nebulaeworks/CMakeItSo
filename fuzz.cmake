@@ -14,9 +14,20 @@ function(_add_fuzz_run NAME KIND SECONDS)
     set_tests_properties(${NAME}-${KIND} PROPERTIES LABELS fuzz)
 endfunction()
 
-# Compiles the sources of LIBRARY into TARGET, as LIBRARY itself does.
+# Compiles the sources of LIBRARY into TARGET, as LIBRARY itself does. If it is made
+# of subsystems (see architecture.cmake), those have the sources.
 function(_compile_into TARGET LIBRARY)
+    get_property(SUBSYSTEMS GLOBAL PROPERTY "_ARCH_MEMBERS_${LIBRARY}")
+    foreach(SUBSYSTEM IN LISTS SUBSYSTEMS)
+        get_target_property(TYPE ${SUBSYSTEM} TYPE)
+        if(NOT TYPE STREQUAL "INTERFACE_LIBRARY")
+            _compile_into(${TARGET} ${SUBSYSTEM})
+        endif()
+    endforeach()
     get_target_property(SOURCES ${LIBRARY} SOURCES)
+    if(NOT SOURCES)
+        return()
+    endif()
     get_target_property(LIBRARY_DIR ${LIBRARY} SOURCE_DIR)
     foreach(SOURCE IN LISTS SOURCES)
         if(NOT SOURCE MATCHES "^\\$<")

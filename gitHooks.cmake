@@ -19,8 +19,17 @@ endfunction()
 # add_git_hooks()
 #
 # Has git use the hooks in the hooks directory next to this file, which run the
-# check script: `check quick` before a commit, and `check full` before a push.
-# Git's --no-verify skips them. Call it after add_static_analysis().
+# check script: `check quick` before a commit, and `check full` before a push. If
+# the project has subsystems, both run `check architecture` as well. Git's
+# --no-verify skips them. Call it after add_static_analysis() or add_subsystem(),
+# whichever the project uses.
+#
+# With subsystems, the hooks also keep the metrics history, which is in git notes
+# (see architecture.cmake): commits add to it, and pushes share it with the remote.
+# A fetch setting for each remote, remote.<name>.fetch, has every fetch and pull
+# bring it along. The notes are as public as the repository, and `git push
+# --dry-run` pushes them too. If the hooks aren't set up, nothing is recorded or
+# shared.
 #
 # It sets git's core.hooksPath in this clone instead of copying the hooks, so
 # they always match the version of CMakeItSo that is checked out. Nothing is
@@ -32,11 +41,13 @@ endfunction()
 # for as long as it exists. It is recorded in git's directory, so each worktree
 # has its own.
 function(add_git_hooks)
-    if(NOT TARGET check-quick)
-        message(FATAL_ERROR "add_git_hooks() has to come after add_static_analysis()")
+    get_property(HAS_SUBSYSTEMS GLOBAL PROPERTY _ARCH_STARTED)
+    if(NOT TARGET check-quick AND NOT HAS_SUBSYSTEMS)
+        message(FATAL_ERROR "add_git_hooks() has to come after add_static_analysis() or add_subsystem()")
     endif()
     find_package(Git QUIET)
-    if(NOT PROJECT_IS_TOP_LEVEL OR NOT GIT_EXECUTABLE)
+    # An earlier commit that is being measured shares the clone's settings.
+    if(NOT PROJECT_IS_TOP_LEVEL OR NOT GIT_EXECUTABLE OR DEFINED ENV{CMAKEITSO_MEASURING})
         return()
     endif()
     _run_git(TOP_LEVEL rev-parse --show-toplevel)
@@ -55,6 +66,12 @@ function(add_git_hooks)
             _run_git(IGNORED config --local --unset core.hooksPath)
             message(STATUS "Git hooks turned off")
         endif()
+        _run_git(REMOTES remote)
+        string(REPLACE "\n" ";" REMOTES "${REMOTES}")
+        foreach(REMOTE IN LISTS REMOTES)
+            _run_git(IGNORED config --local --unset-all "remote.${REMOTE}.fetch"
+                "^\\+refs/notes/metrics\\*:")
+        endforeach()
         return()
     endif()
 
@@ -81,12 +98,26 @@ function(add_git_hooks)
         message(STATUS "Git hooks set up: the code is checked before each commit and push (${HOOKS_PATH})")
     endif()
 
+    # For architecture.cmake, which has fetches bring the history along.
+    set_property(GLOBAL PROPERTY CMAKEITSO_HAS_GIT_HOOKS TRUE)
+
     set(RECORD "${GIT_DIR}/cmakeitso-build-dir")
     set(RECORDED "")
     if(EXISTS "${RECORD}")
         file(STRINGS "${RECORD}" RECORDED LIMIT_COUNT 1)
     endif()
-    if(NOT EXISTS "${RECORDED}/CMakeCache.txt")
+    # A copy of a repository brings along where the original is built.
+    set(HOME "")
+    if(EXISTS "${RECORDED}/CMakeCache.txt")
+        file(STRINGS "${RECORDED}/CMakeCache.txt" HOME LIMIT_COUNT 1
+            REGEX "^CMAKE_HOME_DIRECTORY:INTERNAL=")
+        string(REGEX REPLACE "^[^=]*=" "" HOME "${HOME}")
+    endif()
+    if(NOT "${HOME}" STREQUAL "")
+        file(REAL_PATH "${HOME}" HOME)
+    endif()
+    file(REAL_PATH "${PROJECT_SOURCE_DIR}" SOURCE)
+    if(NOT "${HOME}" STREQUAL "${SOURCE}")
         file(WRITE "${RECORD}" "${PROJECT_BINARY_DIR}\n")
     endif()
 endfunction()

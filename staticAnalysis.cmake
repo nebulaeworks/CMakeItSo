@@ -77,7 +77,9 @@ endfunction()
 # Both checks end with the highest of each metric. To limit them, turn on
 # clang-tidy's readability-function-cognitive-complexity and
 # readability-function-size. The limits don't apply to FULL_SOURCE_DIRS, as a
-# test is often one long scenario.
+# test is often one long scenario. A project with subsystems has these limits
+# already (see add_subsystem() in architecture.cmake), and can give one function
+# a limit of its own there, so it is better to leave them out here.
 #
 # Which files use which comes from the symbols in C, and from the #include
 # lines in C++, where a source and the header of the same name count as one
@@ -203,7 +205,10 @@ function(add_static_analysis)
     foreach(DIR IN LISTS ANALYSIS_SOURCE_DIRS)
         list(APPEND CPPCHECK_ARGS "--file-filter=${PROJECT_SOURCE_DIR}/${DIR}/*")
     endforeach()
-    cmake_host_system_information(RESULT CORES QUERY NUMBER_OF_LOGICAL_CORES)
+    set(CORES "$ENV{CMAKEITSO_JOBS}")
+    if(NOT "${CORES}" MATCHES "^[1-9][0-9]*$")
+        cmake_host_system_information(RESULT CORES QUERY NUMBER_OF_LOGICAL_CORES)
+    endif()
     add_custom_command(OUTPUT "${RESULTS_DIR}/cppcheck.txt"
         COMMAND ${CPPCHECK_EXECUTABLE}
                 --project=${PROJECT_BINARY_DIR}/compile_commands.json
@@ -301,6 +306,10 @@ function(add_static_analysis)
 
     # The sanitized build has flags of its own, so it needs its own directory.
     set(SANITIZED_DIR "${PROJECT_BINARY_DIR}/sanitized")
+    if(COMMAND add_subsystem)
+        # The policies are already enforced in this one.
+        list(PREPEND ANALYSIS_SANITIZED_ARGS -DARCHITECTURE_ENFORCE=OFF)
+    endif()
     add_custom_target(check-full
         ${REPORT_FULL}
         COMMAND ${CMAKE_COMMAND} -S ${PROJECT_SOURCE_DIR} -B ${SANITIZED_DIR}
