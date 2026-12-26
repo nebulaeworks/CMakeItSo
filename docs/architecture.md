@@ -119,6 +119,7 @@ exceptions:
 
 ## The rules
 
+- **For** is the language that the rule is about: C, C++, or both, as C/C++.
 - **Always** is what holds without any policy, written as in one. A number is the limit.
 - **Preset** is what `arch_preset(recommended)` adds.
 - **Needs** is the tool that the rule can't do without. A warning says so if it is missing.
@@ -129,59 +130,72 @@ A rule with nothing under "Always" and "Preset" is off until a policy turns it o
 
 ### Boundaries
 
-| Rule                     | Always | Preset | Needs   | What it finds                                                        |
-|--------------------------|--------|--------|---------|----------------------------------------------------------------------|
-| `UNDECLARED_DEPENDENCY`  | FAIL   |        |         | Including a header of a subsystem that isn't in `DEPENDS`            |
-| `PRIVATE_HEADER`         | FAIL   |        |         | Including a header that is private to another subsystem              |
-| `PARENT_INCLUDE`         | FAIL   |        |         | Including anything by a path with `..`, or a whole path              |
-| `UNOWNED_HEADER`         | WARN   |        |         | A header next to those of several subsystems that none of them lists |
-| `NO_LOOPS`               | FAIL   |        |         | Subsystems that depend on each other in a loop                       |
-| `CALL_WITHOUT_HEADER`    | FAIL   |        | objdump | Declaring something of another subsystem by hand                     |
-| `SELF_CONTAINED_HEADERS` | FAIL   |        |         | A header that doesn't compile on its own                             |
-| `HEADERS_COMPILE_AS_CXX` |        |        |         | A C header that doesn't compile as C++                               |
-| `LINKS_ALONE`            |        | WARN   |         | A subsystem that doesn't link with only what it depends on           |
-| `EXPOSED_LIBRARY`        |        | INFO   |         | A library in `DEPENDS`, so that all users need it too                |
-| `MAX_DEPENDENCIES`       |        |        |         | Depending on too many others                                         |
+| Rule                     | For   | Always | Preset | Needs   | What it finds                                                        |
+|--------------------------|-------|--------|--------|---------|----------------------------------------------------------------------|
+| `UNDECLARED_DEPENDENCY`  | C/C++ | FAIL   |        |         | Including a header of a subsystem that isn't in `DEPENDS`            |
+| `PRIVATE_HEADER`         | C/C++ | FAIL   |        |         | Including a header that is private to another subsystem              |
+| `PARENT_INCLUDE`         | C/C++ | FAIL   |        |         | Including anything by a path with `..`, or a whole path              |
+| `UNOWNED_HEADER`         | C/C++ | WARN   |        |         | A header next to those of several subsystems that none of them lists |
+| `NO_LOOPS`               | C/C++ | FAIL   |        |         | Subsystems that depend on each other in a loop                       |
+| `CALL_WITHOUT_HEADER`    | C/C++ | FAIL   |        | objdump | Declaring something of another subsystem by hand                     |
+| `SELF_CONTAINED_HEADERS` | C/C++ | FAIL   |        |         | A header that doesn't compile on its own                             |
+| `HEADERS_COMPILE_AS_CXX` | C     |        |        |         | A C header that doesn't compile as C++                               |
+| `OWN_NAMESPACE`          | C++   |        | WARN   | ctags   | Anything that isn't in the namespace of its subsystem                |
+| `LINKS_ALONE`            | C/C++ |        | WARN   |         | A subsystem that doesn't link with only what it depends on           |
+| `EXPOSED_LIBRARY`        | C/C++ |        | INFO   |         | A library in `DEPENDS`, so that all users need it too                |
+| `MAX_DEPENDENCIES`       | C/C++ |        |        |         | Depending on too many others                                         |
+
+`OWN_NAMESPACE` expects `{library}::{subsystem}`, or `{subsystem}` without a library, unless a
+policy has another pattern. That makes the subsystems of a library siblings. Code in
+`a::b::c` can use all of `a::b` without naming it, so nobody sees that it depends on that.
+Between siblings the compiler asks for the name.
+
+- It is about private code too, and about `using namespace` in a header.
+- A subsystem can have namespaces inside its own.
+- `main()`, `extern "C"`, specialisations such as `std::hash`, macros, and what only its own
+  source file can see are left alone.
+- It doesn't stop anyone from using what is in there. `PRIVATE_HEADER` and
+  `UNDECLARED_DEPENDENCY` do that.
 
 ### Who may use what
 
 These are for the project to add, as they need its names. A name is a group from
 `arch_group()`, a subsystem or a library.
 
-| Rule            | Needs   | What it finds                                            |
-|-----------------|---------|----------------------------------------------------------|
-| `LAYERS`        |         | Using a group that comes earlier in the list             |
-| `MAY_NOT_USE`   |         | Using one of these                                       |
-| `MAY_NOT_REACH` | objdump | The same, also through other subsystems                  |
-| `MAY_ONLY_USE`  |         | Using anything but these                                 |
-| `ONLY_USED_BY`  |         | Being used by anything but these                         |
-| `MAY_USE`       |         | Nothing: it is an exception to the others, with a reason |
+| Rule            | For   | Needs   | What it finds                                            |
+|-----------------|-------|---------|----------------------------------------------------------|
+| `LAYERS`        | C/C++ |         | Using a group that comes earlier in the list             |
+| `MAY_NOT_USE`   | C/C++ |         | Using one of these                                       |
+| `MAY_NOT_REACH` | C/C++ | objdump | The same, also through other subsystems                  |
+| `MAY_ONLY_USE`  | C/C++ |         | Using anything but these                                 |
+| `ONLY_USED_BY`  | C/C++ |         | Being used by anything but these                         |
+| `MAY_USE`       | C/C++ |         | Nothing: it is an exception to the others, with a reason |
 
 Groups can also name files, outside headers and functions. `std_heap`, `std_io`,
-`std_exceptions`, `std_threads` and `std_time` are ready to use.
+`std_exceptions` (C++), `std_threads` and `std_time` are ready to use.
 
 ### State
 
-| Rule              | Always | Preset | Needs              | What it finds                                   |
-|-------------------|--------|--------|--------------------|-------------------------------------------------|
-| `WRITABLE_GLOBAL` |        | FAIL   | objdump            | A variable that other files can change          |
-| `HIDDEN_STATE`    |        | WARN   | objdump            | A static variable that can change               |
-| `FOREIGN_WRITE`   |        | INFO   | ctags, clang-query | Changing the fields of another subsystem's type |
-| `MAX_FIELD_USERS` |        |        | ctags, clang-query | A type whose fields too many subsystems use     |
+| Rule              | For   | Always | Preset | Needs              | What it finds                                   |
+|-------------------|-------|--------|--------|--------------------|-------------------------------------------------|
+| `WRITABLE_GLOBAL` | C/C++ |        | FAIL   | objdump            | A variable that other files can change          |
+| `HIDDEN_STATE`    | C/C++ |        | WARN   | objdump            | A static variable that can change               |
+| `FOREIGN_WRITE`   | C/C++ |        | INFO   | ctags, clang-query | Changing the fields of another subsystem's type |
+| `MAX_FIELD_USERS` | C/C++ |        |        | ctags, clang-query | A type whose fields too many subsystems use     |
 
 ### Size of functions and types
 
-| Rule                      | Always          | Preset   | Needs              | What it finds                               |
-|---------------------------|-----------------|----------|--------------------|---------------------------------------------|
-| `MAX_FUNCTION_LINES`      | 50 WARN 60 FAIL |          | clang-tidy         | A long function                             |
-| `MAX_FUNCTION_COMPLEXITY` | 15 FAIL         |          | clang-tidy         | A function that is hard to follow           |
-| `MAX_ROUTING_COMPLEXITY`  |                 | 50% WARN | ctags, clang-query | The same, for one that has helpers          |
-| `MAX_FUNCTION_NESTING`    | 4 FAIL          |          | clang-tidy         | Conditions and loops deep inside each other |
-| `MAX_FUNCTION_PARAMETERS` | 5 FAIL          |          | clang-tidy         | Many parameters                             |
-| `MAX_CLASS_LINES`         | 300 FAIL        |          | ctags              | A long class, struct or union               |
-| `MAX_CLASS_METHODS`       | 20 FAIL         |          | ctags              | Many methods                                |
-| `MAX_CLASS_FIELDS`        | 15 FAIL         |          | ctags              | Many fields                                 |
-| `MAX_INHERITANCE_DEPTH`   | 3 FAIL          |          | ctags              | Many classes above one                      |
+| Rule                      | For   | Always          | Preset   | Needs              | What it finds                               |
+|---------------------------|-------|-----------------|----------|--------------------|---------------------------------------------|
+| `MAX_FUNCTION_LINES`      | C/C++ | 50 WARN 60 FAIL |          | clang-tidy         | A long function                             |
+| `MAX_FUNCTION_COMPLEXITY` | C/C++ | 15 FAIL         |          | clang-tidy         | A function that is hard to follow           |
+| `MAX_ROUTING_COMPLEXITY`  | C/C++ |                 | 50% WARN | ctags, clang-query | The same, for one that has helpers          |
+| `MAX_FUNCTION_NESTING`    | C/C++ | 4 FAIL          |          | clang-tidy         | Conditions and loops deep inside each other |
+| `MAX_FUNCTION_PARAMETERS` | C/C++ | 5 FAIL          |          | clang-tidy         | Many parameters                             |
+| `MAX_CLASS_LINES`         | C/C++ | 300 FAIL        |          | ctags              | A long class, struct or union               |
+| `MAX_CLASS_METHODS`       | C++   | 20 FAIL         |          | ctags              | Many methods                                |
+| `MAX_CLASS_FIELDS`        | C/C++ | 15 FAIL         |          | ctags              | Many fields                                 |
+| `MAX_INHERITANCE_DEPTH`   | C++   | 3 FAIL          |          | ctags              | Many classes above one                      |
 
 A function that leaves its steps to helpers should be easy to follow itself. So the more
 helpers it has, the lower the limit of `MAX_ROUTING_COMPLEXITY`. Helpers are functions of
@@ -204,46 +218,58 @@ see that such names say nothing.
 
 ### Interfaces
 
-| Rule                     | Always | Preset          | Needs              | What it finds                                            |
-|--------------------------|--------|-----------------|--------------------|----------------------------------------------------------|
-| `MAX_PUBLIC_FUNCTIONS`   |        | 15 WARN 25 FAIL | ctags              | A subsystem that offers many functions                   |
-| `MAX_API_DENSITY`        |        |                 | ctags              | One that offers a lot for its size, so it hides little   |
-| `API_GROWTH`             |        | INFO            | ctags, history     | More public functions than before                        |
-| `UNUSED_API`             |        | INFO            | ctags              | A public function or type that no one else uses          |
-| `COULD_BE_PRIVATE`       |        | WARN            | ctags, clang-query | A function that others can call, but only its file does  |
-| `ONLY_USED_BY_ONE_CLASS` |        | INFO            | ctags, clang-query | A function that others can call, but only one class does |
-| `BELONGS_ELSEWHERE`      |        | INFO            | ctags, clang-query | A public function that only one other subsystem calls    |
-| `UNDOCUMENTED_API`       |        | WARN            | ctags              | A public function or type without a comment              |
-| `BOOLEAN_PARAMETER`      |        | INFO            | ctags              | A bool among other parameters                            |
-| `PUBLIC_FIELDS`          |        |                 | ctags              | A public type with public fields                         |
-| `SINGLE_IMPLEMENTATION`  |        | INFO            | ctags              | An interface that one class implements                   |
+| Rule                     | For   | Always | Preset          | Needs              | What it finds                                            |
+|--------------------------|-------|--------|-----------------|--------------------|----------------------------------------------------------|
+| `MAX_PUBLIC_FUNCTIONS`   | C/C++ |        | 15 WARN 25 FAIL | ctags              | A subsystem that offers many functions                   |
+| `MAX_API_DENSITY`        | C/C++ |        |                 | ctags              | One that offers a lot for its size, so it hides little   |
+| `API_GROWTH`             | C/C++ |        | INFO            | ctags, history     | More public functions than before                        |
+| `UNUSED_API`             | C/C++ |        | INFO            | ctags              | A public function or type that no one else uses          |
+| `COULD_BE_PRIVATE`       | C/C++ |        | WARN            | ctags, clang-query | A function that others can call, but only its file does  |
+| `ONLY_USED_BY_ONE_CLASS` | C++   |        | INFO            | ctags, clang-query | A function that others can call, but only one class does |
+| `BELONGS_ELSEWHERE`      | C/C++ |        | INFO            | ctags, clang-query | A public function that only one other subsystem calls    |
+| `UNDOCUMENTED_API`       | C/C++ |        | WARN            | ctags              | A public function or type without a comment              |
+| `IGNORABLE_RESULT`       | C/C++ |        | WARN            | ctags, clang-query | A public function whose failure is easy to ignore        |
+| `BOOLEAN_PARAMETER`      | C/C++ |        | INFO            | ctags              | A bool among other parameters                            |
+| `SWAPPABLE_PARAMETERS`   | C/C++ |        | INFO            | ctags, clang-tidy  | Parameters that are easy to mix up in a call             |
+| `PUBLIC_FIELDS`          | C/C++ |        |                 | ctags              | A public type with public fields                         |
+| `SINGLE_IMPLEMENTATION`  | C++   |        | INFO            | ctags              | An interface that one class implements                   |
 
 There is no rule against functions with a single caller. Most of them are the steps that
 the limits for functions ask for. `BELONGS_ELSEWHERE` leaves out subsystems that only one
 other uses, as it would list all that they offer.
 
+`IGNORABLE_RESULT` is for functions that return `bool`, `std::expected`, `std::error_code`, or
+a type whose name ends in `Error`, `Status` or `Result` (or `_error`, `_status` or `_result`).
+Once such a function is `[[nodiscard]]`, the compiler reports every call that ignores it. A
+project can name its own types, and turn it off for one function:
+
+```cmake
+arch_policy(GLOBAL IGNORABLE_RESULT bool "*_stage" std::optional WARN)
+arch_policy(FUNCTION log_flush IGNORABLE_RESULT OFF BECAUSE "nobody can do anything about it")
+```
+
 ### Repetition and change
 
-| Rule                  | Always | Preset  | Needs   | What it finds                             |
-|-----------------------|--------|---------|---------|-------------------------------------------|
-| `MAX_COPIED_LINES`    |        | 10 WARN |         | Copied code, also with other names        |
-| `REPEATED_DEFINITION` |        | INFO    | ctags   | A type or constant that two files define  |
-| `NEW_DEPENDENCY`      |        | WARN    | history | A subsystem that depends on something new |
-| `NEW_SUBSYSTEM`       |        | WARN    | history | A new subsystem                           |
+| Rule                  | For   | Always | Preset  | Needs   | What it finds                             |
+|-----------------------|-------|--------|---------|---------|-------------------------------------------|
+| `MAX_COPIED_LINES`    | C/C++ |        | 10 WARN |         | Copied code, also with other names        |
+| `REPEATED_DEFINITION` | C/C++ |        | INFO    | ctags   | A type or constant that two files define  |
+| `NEW_DEPENDENCY`      | C/C++ |        | WARN    | history | A subsystem that depends on something new |
+| `NEW_SUBSYSTEM`       | C/C++ |        | WARN    | history | A new subsystem                           |
 
 ### Names and places
 
 These take patterns, such as `{subsystem}_{lower_case}` or `libs/{library}/src/*`, so they
 are for the project to add.
 
-| Rule                    | Always | Preset | Needs | What it finds                                          |
-|-------------------------|--------|--------|-------|--------------------------------------------------------|
-| `PUBLIC_NAMES`          |        |        | ctags | Public functions, types and variables with other names |
-| `PUBLIC_CONSTANT_NAMES` |        |        | ctags | The same for constants and macros                      |
-| `FILE_NAMES`            |        |        |       | Files with other names                                 |
-| `SOURCE_PATHS`          |        |        |       | Source files in other places                           |
-| `PUBLIC_HEADER_PATHS`   |        |        |       | Public headers in other places                         |
-| `PRIVATE_HEADER_PATHS`  |        |        |       | Shared and private headers in other places             |
+| Rule                    | For   | Always | Preset | Needs | What it finds                                          |
+|-------------------------|-------|--------|--------|-------|--------------------------------------------------------|
+| `PUBLIC_NAMES`          | C/C++ |        |        | ctags | Public functions, types and variables with other names |
+| `PUBLIC_CONSTANT_NAMES` | C/C++ |        |        | ctags | The same for constants and macros                      |
+| `FILE_NAMES`            | C/C++ |        |        |       | Files with other names                                 |
+| `SOURCE_PATHS`          | C/C++ |        |        |       | Source files in other places                           |
+| `PUBLIC_HEADER_PATHS`   | C/C++ |        |        |       | Public headers in other places                         |
+| `PRIVATE_HEADER_PATHS`  | C/C++ |        |        |       | Shared and private headers in other places             |
 
 ## A page about the project
 

@@ -87,17 +87,23 @@ set(_ARCH_VALUE_RULES UNDECLARED_DEPENDENCY PRIVATE_HEADER PARENT_INCLUDE UNOWNE
     BOOLEAN_PARAMETER PUBLIC_FIELDS SINGLE_IMPLEMENTATION FOREIGN_WRITE MAX_FIELD_USERS
     MAX_ROUTING_COMPLEXITY COULD_BE_PRIVATE ONLY_USED_BY_ONE_CLASS BELONGS_ELSEWHERE
     EXPOSED_LIBRARY MAX_COPIED_LINES REPEATED_DEFINITION UNDOCUMENTED_API PUBLIC_NAMES
-    PUBLIC_CONSTANT_NAMES FILE_NAMES SOURCE_PATHS PUBLIC_HEADER_PATHS PRIVATE_HEADER_PATHS)
+    PUBLIC_CONSTANT_NAMES FILE_NAMES SOURCE_PATHS PUBLIC_HEADER_PATHS PRIVATE_HEADER_PATHS
+    IGNORABLE_RESULT SWAPPABLE_PARAMETERS OWN_NAMESPACE)
 # These need patterns, one of which has to fit.
 set(_ARCH_PATTERN_RULES PUBLIC_NAMES PUBLIC_CONSTANT_NAMES FILE_NAMES SOURCE_PATHS
-    PUBLIC_HEADER_PATHS PRIVATE_HEADER_PATHS)
+    PUBLIC_HEADER_PATHS PRIVATE_HEADER_PATHS IGNORABLE_RESULT OWN_NAMESPACE)
+# The ones that these have if a policy gives none.
+set(_ARCH_PATTERNS_IGNORABLE_RESULT bool _Bool std::expected std::error_code
+    *Error *Status *Result *_error *_status *_result)
+set(_ARCH_PATTERNS_OWN_NAMESPACE "{library}::{subsystem}")
 set(_ARCH_USE_RULES LAYERS MAY_NOT_USE MAY_NOT_REACH MAY_ONLY_USE ONLY_USED_BY MAY_USE)
 set(_ARCH_GLOBAL_RULES NO_LOOPS LAYERS)
 set(_ARCH_SCOPED_RULES ONLY_USED_BY MAY_USE)
 # Which ones can be for one FUNCTION, or for one CLASS. That can also set those for all
 # of its methods.
 set(_ARCH_FUNCTION_RULES MAX_FUNCTION_LINES MAX_FUNCTION_COMPLEXITY MAX_FUNCTION_NESTING
-    MAX_FUNCTION_PARAMETERS MAX_ROUTING_COMPLEXITY BOOLEAN_PARAMETER)
+    MAX_FUNCTION_PARAMETERS MAX_ROUTING_COMPLEXITY BOOLEAN_PARAMETER IGNORABLE_RESULT
+    SWAPPABLE_PARAMETERS)
 set(_ARCH_CLASS_RULES ${_ARCH_FUNCTION_RULES} MAX_CLASS_LINES MAX_CLASS_METHODS
     MAX_CLASS_FIELDS MAX_INHERITANCE_DEPTH PUBLIC_FIELDS SINGLE_IMPLEMENTATION FOREIGN_WRITE
     MAX_FIELD_USERS)
@@ -108,8 +114,9 @@ set(_ARCH_PROJECT_RULES NEW_DEPENDENCY NEW_SUBSYSTEM CALL_WITHOUT_HEADER LINKS_A
     COULD_BE_PRIVATE ONLY_USED_BY_ONE_CLASS BELONGS_ELSEWHERE
     MAX_COPIED_LINES REPEATED_DEFINITION UNDOCUMENTED_API ${_ARCH_PATTERN_RULES})
 # Which tool each needs: objdump, ctags for headers, clang-tidy, clang-query with ctags
-# for fields and for calls, and ctags for types. Those about files need none, except for
-# one that needs ctags.
+# for fields, for calls and for results, and ctags for types and namespaces. Those about
+# files need none, except for one that needs ctags. SWAPPABLE_PARAMETERS needs clang-tidy
+# and ctags.
 set(_ARCH_SYMBOL_RULES CALL_WITHOUT_HEADER WRITABLE_GLOBAL HIDDEN_STATE)
 set(_ARCH_API_RULES MAX_PUBLIC_FUNCTIONS MAX_API_DENSITY API_GROWTH UNUSED_API
     UNDOCUMENTED_API PUBLIC_NAMES PUBLIC_CONSTANT_NAMES)
@@ -120,8 +127,9 @@ set(_ARCH_CLANG_RULES MAX_FUNCTION_LINES MAX_FUNCTION_COMPLEXITY MAX_FUNCTION_NE
 set(_ARCH_FIELD_RULES FOREIGN_WRITE MAX_FIELD_USERS)
 set(_ARCH_CALL_RULES MAX_ROUTING_COMPLEXITY COULD_BE_PRIVATE ONLY_USED_BY_ONE_CLASS
     BELONGS_ELSEWHERE)
+set(_ARCH_RESULT_RULES IGNORABLE_RESULT)
 set(_ARCH_TYPE_RULES MAX_CLASS_LINES MAX_CLASS_METHODS MAX_CLASS_FIELDS
-    MAX_INHERITANCE_DEPTH BOOLEAN_PARAMETER PUBLIC_FIELDS SINGLE_IMPLEMENTATION)
+    MAX_INHERITANCE_DEPTH BOOLEAN_PARAMETER PUBLIC_FIELDS SINGLE_IMPLEMENTATION OWN_NAMESPACE)
 
 # What add_subsystem() stands for without any policies, written as after a rule's name.
 set(_ARCH_DEFAULT_UNDECLARED_DEPENDENCY FAIL)
@@ -156,6 +164,7 @@ set(_ARCH_DEFAULT_SINGLE_IMPLEMENTATION OFF)
 set(_ARCH_DEFAULT_FOREIGN_WRITE OFF)
 set(_ARCH_DEFAULT_MAX_FIELD_USERS OFF)
 set(_ARCH_DEFAULT_EXPOSED_LIBRARY OFF)
+set(_ARCH_DEFAULT_SWAPPABLE_PARAMETERS OFF)
 foreach(_ARCH_NAME ${_ARCH_CALL_RULES} MAX_COPIED_LINES REPEATED_DEFINITION UNDOCUMENTED_API
         ${_ARCH_PATTERN_RULES})
     set(_ARCH_DEFAULT_${_ARCH_NAME} OFF)
@@ -168,10 +177,11 @@ set(_ARCH_PRESET_recommended
     WRITABLE_GLOBAL=FAIL
     HIDDEN_STATE=WARN LINKS_ALONE=WARN NEW_DEPENDENCY=WARN NEW_SUBSYSTEM=WARN
     UNDOCUMENTED_API=WARN MAX_COPIED_LINES=10=WARN MAX_PUBLIC_FUNCTIONS=15=WARN=25=FAIL
-    MAX_ROUTING_COMPLEXITY=50%=WARN COULD_BE_PRIVATE=WARN
+    MAX_ROUTING_COMPLEXITY=50%=WARN COULD_BE_PRIVATE=WARN IGNORABLE_RESULT=WARN
+    OWN_NAMESPACE=WARN
     REPEATED_DEFINITION=INFO UNUSED_API=INFO API_GROWTH=INFO EXPOSED_LIBRARY=INFO
     BOOLEAN_PARAMETER=INFO SINGLE_IMPLEMENTATION=INFO FOREIGN_WRITE=INFO
-    ONLY_USED_BY_ONE_CLASS=INFO BELONGS_ELSEWHERE=INFO)
+    ONLY_USED_BY_ONE_CLASS=INFO BELONGS_ELSEWHERE=INFO SWAPPABLE_PARAMETERS=INFO)
 
 # What a policy with a value is made of, after its name. HARD_LEVEL and HARD_LIMIT are
 # the higher ones of two, and HELPERS is only for MAX_ROUTING_COMPLEXITY.
@@ -201,8 +211,9 @@ set(_ARCH_FUNCTIONS_std_time time clock timespec_get clock_gettime gettimeofday
 foreach(_ARCH_NAME RUNNER CHECKER SEPARATOR TOOLS NOTES
         SYMBOL_CHECKER VALUE_RULES USE_RULES GLOBAL_RULES SCOPED_RULES PROJECT_RULES
         SYMBOL_RULES API_RULES STD_GROUPS FUNCTION_CHECKER FUNCTION_RULES CLASS_RULES
-        CLANG_RULES FIELD_RULES CALL_RULES LEVEL_KEYS DEFAULT_HELPERS TYPE_RULES
-        FILE_CHECKER FILE_RULES PATTERN_RULES PRESETS PRESET_recommended PAGE_WRITER)
+        CLANG_RULES FIELD_RULES CALL_RULES RESULT_RULES LEVEL_KEYS DEFAULT_HELPERS TYPE_RULES
+        PATTERNS_IGNORABLE_RESULT PATTERNS_OWN_NAMESPACE FILE_CHECKER FILE_RULES
+        PATTERN_RULES PRESETS PRESET_recommended PAGE_WRITER)
     set(_ARCH_${_ARCH_NAME} "${_ARCH_${_ARCH_NAME}}" CACHE INTERNAL "")
 endforeach()
 foreach(_ARCH_NAME IN LISTS _ARCH_STD_GROUPS)
@@ -563,6 +574,22 @@ endfunction()
 #   EXPOSED_LIBRARY            a library from outside the project in DEPENDS, so that
 #                              everyone who uses the subsystem needs it too
 #   BOOLEAN_PARAMETER          a function with several parameters, one of them a bool
+#   SWAPPABLE_PARAMETERS       a public or shared function with parameters next to each
+#                              other that the compiler accepts in the wrong order
+#   IGNORABLE_RESULT [<types...>]  a public or shared function that returns one of these
+#                              types, if callers can ignore it without the compiler
+#                              saying so. Without types it is for bool, std::expected,
+#                              std::error_code and names that end in Error, Status or
+#                              Result, or _error, _status or _result. They are patterns
+#                              for the type as the function has it, without const and
+#                              what is in <>, or for what a typedef of the project
+#                              stands for
+#   OWN_NAMESPACE [<patterns...>]  C++ of a subsystem that isn't in or below a namespace
+#                              that fits, which is {library}::{subsystem} without any.
+#                              One without a LIBRARY has no {library}:: in it. This is
+#                              also for private code, and for using namespace in a
+#                              header. main(), extern "C", specialisations, and what
+#                              only its own source can see are left alone
 #   PUBLIC_FIELDS              a type in a public header with public fields
 #   FOREIGN_WRITE              a subsystem changes the fields of a type that belongs to
 #                              another, by assigning to them. In a variable of its own
@@ -631,11 +658,12 @@ endfunction()
 # looser than what holds without it.
 #
 # These can also be for one FUNCTION, or for one CLASS and all its methods:
-# MAX_FUNCTION_..., MAX_ROUTING_COMPLEXITY, BOOLEAN_PARAMETER. And these for one CLASS,
-# which can be a struct or union as well: MAX_CLASS_..., MAX_INHERITANCE_DEPTH,
-# PUBLIC_FIELDS, FOREIGN_WRITE, MAX_FIELD_USERS, SINGLE_IMPLEMENTATION. The name can have
-# some or all of its scope in front, as in Decoder::read. Without that, it is for each one
-# that is called so. A policy for something that isn't there is reported.
+# MAX_FUNCTION_..., MAX_ROUTING_COMPLEXITY, BOOLEAN_PARAMETER, SWAPPABLE_PARAMETERS,
+# IGNORABLE_RESULT. And these for one CLASS, which can be a struct or union as well:
+# MAX_CLASS_..., MAX_INHERITANCE_DEPTH, PUBLIC_FIELDS, FOREIGN_WRITE, MAX_FIELD_USERS,
+# SINGLE_IMPLEMENTATION. The name can have some or all of its scope in front, as in
+# Decoder::read. Without that, it is for each one that is called so. A policy for something
+# that isn't there is reported.
 #
 # Where a rule has patterns, one of them has to fit. A * stands for anything, also a /,
 # and these for what they say:
@@ -665,10 +693,11 @@ endfunction()
 # such as a test.
 #
 # The rules about functions and variables need objdump, which comes with the compiler.
-# Those about public functions and names, and about types, need Universal Ctags, and so
+# Those about public functions and names, namespaces and types need Universal Ctags, and so
 # does REPEATED_DEFINITION. The limits for functions need clang-tidy, whatever the
-# compiler is. FOREIGN_WRITE, MAX_FIELD_USERS and the rules about who calls a function need
-# it as well, with clang-query and Universal Ctags. If one isn't there, a warning says so.
+# compiler is, and SWAPPABLE_PARAMETERS needs both. FOREIGN_WRITE, MAX_FIELD_USERS,
+# IGNORABLE_RESULT and the rules about who calls a function also need clang-query. If one
+# isn't there, a warning says so.
 function(arch_policy SCOPE)
     if(NOT PROJECT_IS_TOP_LEVEL)
         return()
@@ -755,7 +784,10 @@ function(arch_policy SCOPE)
         endif()
     elseif("${RULE}" IN_LIST _ARCH_PATTERN_RULES)
         if(COUNT EQUAL 0 AND NOT "${LEVEL}" STREQUAL "OFF")
-            message(FATAL_ERROR "${CALL} needs at least one pattern")
+            if(NOT DEFINED "_ARCH_PATTERNS_${RULE}")
+                message(FATAL_ERROR "${CALL} needs at least one pattern")
+            endif()
+            set(ARGUMENTS "${_ARCH_PATTERNS_${RULE}}")
         endif()
         _arch_name_pattern(IGNORED UNKNOWN "" "" ${ARGUMENTS})
         if(NOT "${UNKNOWN}" STREQUAL "")
@@ -804,10 +836,10 @@ endfunction()
 #   FAIL  WRITABLE_GLOBAL, MAX_PUBLIC_FUNCTIONS 25
 #   WARN  HIDDEN_STATE, LINKS_ALONE, NEW_DEPENDENCY, NEW_SUBSYSTEM, UNDOCUMENTED_API,
 #         MAX_COPIED_LINES 10, MAX_PUBLIC_FUNCTIONS 15, MAX_ROUTING_COMPLEXITY 50%,
-#         COULD_BE_PRIVATE
+#         COULD_BE_PRIVATE, IGNORABLE_RESULT, OWN_NAMESPACE
 #   INFO  REPEATED_DEFINITION, UNUSED_API, API_GROWTH, EXPOSED_LIBRARY,
 #         BOOLEAN_PARAMETER, SINGLE_IMPLEMENTATION, FOREIGN_WRITE,
-#         ONLY_USED_BY_ONE_CLASS, BELONGS_ELSEWHERE
+#         ONLY_USED_BY_ONE_CLASS, BELONGS_ELSEWHERE, SWAPPABLE_PARAMETERS
 #
 # It is wider than GLOBAL, so any policy for the same rule replaces it, with BECAUSE if
 # it is looser. What depends on the project is left to it: its layers, who may use what,
@@ -1270,6 +1302,11 @@ function(_arch_find_values SUBSYSTEM)
                 if(BEST_FINAL)
                     set(IS_FINAL TRUE)
                 endif()
+            endif()
+            # The preset leaves them out, so that a GLOBAL policy with others isn't looser.
+            if("${WIDE_LIMIT}" STREQUAL "" AND NOT "${WIDE_LEVEL}" STREQUAL "OFF"
+               AND DEFINED "_ARCH_PATTERNS_${RULE}")
+                set(WIDE_LIMIT "${_ARCH_PATTERNS_${RULE}}")
             endif()
         endforeach()
         _arch_get(BECAUSE "POLICY_${NUMBER}_BECAUSE")
@@ -1995,11 +2032,12 @@ function(_arch_find_clang CTAGS_VERSION)
     endif()
     if("${VERSION}" STREQUAL "")
         _arch_report_tool(clang-tidy "Install it, or set CLANG_TIDY_EXECUTABLE to it."
-            ${_ARCH_CLANG_RULES} ${_ARCH_FIELD_RULES} ${_ARCH_CALL_RULES})
+            ${_ARCH_CLANG_RULES} ${_ARCH_FIELD_RULES} ${_ARCH_CALL_RULES} ${_ARCH_RESULT_RULES}
+            SWAPPABLE_PARAMETERS)
     endif()
 
     set(QUERIES)
-    foreach(KIND FIELD CALL)
+    foreach(KIND FIELD CALL RESULT)
         foreach(RULE IN LISTS _ARCH_${KIND}_RULES)
             if(HAS_${RULE})
                 list(APPEND QUERIES ${KIND}S)
@@ -2014,7 +2052,7 @@ function(_arch_find_clang CTAGS_VERSION)
         mark_as_advanced(CLANG_QUERY_EXECUTABLE)
         if(NOT CLANG_QUERY_EXECUTABLE)
             _arch_report_tool(clang-query "Install it, or set CLANG_QUERY_EXECUTABLE to it."
-                ${_ARCH_FIELD_RULES} ${_ARCH_CALL_RULES})
+                ${_ARCH_FIELD_RULES} ${_ARCH_CALL_RULES} ${_ARCH_RESULT_RULES})
         endif()
     endif()
     if(NOT CLANG_QUERY_EXECUTABLE OR "${CTAGS_VERSION}" STREQUAL "")
@@ -2551,7 +2589,7 @@ function(_arch_finish)
             endforeach()
         endforeach()
         foreach(RULE IN LISTS _ARCH_SYMBOL_RULES _ARCH_API_RULES _ARCH_CLASS_RULES
-                _ARCH_CALL_RULES _ARCH_FILE_RULES)
+                _ARCH_CALL_RULES _ARCH_TYPE_RULES _ARCH_FILE_RULES)
             if(NOT "${RULE_${RULE}_LEVEL}" STREQUAL "OFF")
                 set(HAS_${RULE} TRUE)
             endif()
@@ -2643,7 +2681,7 @@ function(_arch_finish)
     if("${CTAGS_VERSION}" STREQUAL "")
         _arch_report_tool(ctags "Install Universal Ctags, or set CTAGS_EXECUTABLE to it."
             ${_ARCH_API_RULES} ${_ARCH_TYPE_RULES} ${_ARCH_FIELD_RULES} ${_ARCH_CALL_RULES}
-            REPEATED_DEFINITION)
+            ${_ARCH_RESULT_RULES} SWAPPABLE_PARAMETERS REPEATED_DEFINITION)
     endif()
     _arch_find_clang("${CTAGS_VERSION}")
     if(OBSTACLE)

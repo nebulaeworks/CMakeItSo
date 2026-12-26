@@ -9,8 +9,8 @@
 # CONFIG sets:
 #
 #   SOURCE_DIR, BUILD_DIR, GENERATOR, CLANG_TIDY
-#   CLANG_QUERY, QUERIES        what policies are about: FIELDS for who uses which, and
-#                               CALLS
+#   CLANG_QUERY, QUERIES        what policies are about: FIELDS for who uses which, CALLS,
+#                               and RESULTS for the ones that can be ignored
 #   CLANG_ARGS_C, CLANG_ARGS_CXX  more options for both of them
 #
 # RESULT adds to these lists, for all the files of the project that SOURCE leads to:
@@ -28,6 +28,10 @@
 #              without virtual ones
 #   TAKEN      <path>|<line>|<name> of those that are also used without calling them, so
 #              that anyone could
+#   SWAPPABLE  <path>|<line>|<name>|<first>|<last>|<number>, for parameters in a row that
+#              the compiler accepts in any order
+#   IGNORABLE  <path>|<line>|<name> of functions in headers that return something, if the
+#              compiler doesn't report a caller that ignores it
 #
 # SETTINGS, for the other one, is the file that architectureCheck.cmake describes. This
 # uses:
@@ -138,14 +142,15 @@ function(path_pattern OUT_VAR PATH)
     set(${OUT_VAR} "^${PATH}" PARENT_SCOPE)
 endfunction()
 
-# Takes what clang-tidy says in OUTPUT, and sets FUNCTIONS and ERROR.
+# Takes what clang-tidy says in OUTPUT, and sets FUNCTIONS, SWAPPABLE and ERROR.
 macro(read_functions)
     set(FUNCTIONS)
+    set(SWAPPABLE)
     # Lists would split at these. Only names of operators have them.
     string(REPLACE "[]" "{}" OUTPUT "${OUTPUT}")
     string(REGEX REPLACE "[][;]" " " OUTPUT "${OUTPUT}")
     string(REGEX MATCHALL
-        "\n[^\n:]+:[0-9]+:[0-9]+: (warning: function '[^\n]*' (exceeds|has cognitive)[^\n]*|warning: lambda has|note: [0-9]+ (lines|parameters)|note: [^\n]*nesting level increased to [0-9]+|(fatal )?error: [^\n]*)"
+        "\n[^\n:]+:[0-9]+:[0-9]+: (warning: function '[^\n]*' (exceeds|has cognitive)[^\n]*|warning: lambda has|warning: [0-9]+ adjacent parameters of [^\n]*|note: the (first|last) parameter in the range is [^\n]*|note: [0-9]+ (lines|parameters)|note: [^\n]*nesting level increased to [0-9]+|(fatal )?error: [^\n]*)"
         LINES "\n${OUTPUT}")
     set(KEYS)
     set(KEY "")
@@ -169,6 +174,8 @@ macro(read_functions)
                 continue()
             endif()
             set(KEY "${FILE}|${NUMBER}|${NAME}")
+            set(AT "${FILE}|${NAME}")
+            set("LATEST_${AT}" "${KEY}")
             if(NOT DEFINED "LINES_${KEY}")
                 list(APPEND KEYS "${KEY}")
                 foreach(NUMBER_OF LINES COMPLEXITY NESTING PARAMETERS)
@@ -181,6 +188,18 @@ macro(read_functions)
         elseif("${TEXT}" MATCHES "^warning: lambda")
             # It also counts for the function that it is in.
             set(KEY "")
+        elseif("${TEXT}" MATCHES "^warning: ([0-9]+) adjacent parameters of '(.*)' of ")
+            # This is where the parameters are, so the function itself has come before.
+            set(SWAP_COUNT "${CMAKE_MATCH_1}")
+            set(AT "${FILE}|${CMAKE_MATCH_2}")
+            set(SWAP_KEY "${LATEST_${AT}}")
+        elseif("${TEXT}" MATCHES "^note: the first parameter in the range is '(.*)'")
+            set(SWAP_FIRST "${CMAKE_MATCH_1}")
+        elseif("${TEXT}" MATCHES "^note: the last parameter in the range is '(.*)'")
+            if(NOT "${SWAP_KEY}" STREQUAL "")
+                list(APPEND SWAPPABLE
+                    "${SWAP_KEY}|${SWAP_FIRST}|${CMAKE_MATCH_1}|${SWAP_COUNT}")
+            endif()
         elseif("${KEY}" STREQUAL "")
             continue()
         elseif("${TEXT}" MATCHES "^note: ([0-9]+) lines")
@@ -199,16 +218,22 @@ macro(read_functions)
     endforeach()
 endmacro()
 
-# Runs the QUERIES of clang-query, which are any of FIELDS and CALLS, and sets what they
-# are about.
+# Runs the QUERIES of clang-query, which are any of FIELDS, CALLS and RESULTS, and sets
+# what they are about.
 macro(run_queries)
     path_pattern(PATTERN "${SOURCE_DIR}/")
+    # FetchContent puts libraries in here, which can be very big.
+    path_pattern(FETCHED "${BUILD_DIR}/_deps/")
+    set(OURS "isExpansionInFileMatching(\"${PATTERN}\"), unless(isExpansionInFileMatching(\"${FETCHED}\"))")
     file(WRITE "${RESULT}.query" "set bind-root false\nset output diag\n")
     if("FIELDS" IN_LIST QUERIES)
         ask_for_fields()
     endif()
     if("CALLS" IN_LIST QUERIES)
         ask_for_calls()
+    endif()
+    if("RESULTS" IN_LIST QUERIES)
+        ask_for_results()
     endif()
     execute_process(
         COMMAND "${CLANG_QUERY}" -p "${BUILD_DIR}" ${CLANG_ARGS} -f "${RESULT}.query" "${SOURCE}"
@@ -222,10 +247,11 @@ macro(run_queries)
     string(REGEX REPLACE "[][;]" " " OUTPUT "${OUTPUT}")
     read_fields()
     read_calls()
+    read_results()
 endmacro()
 
 macro(ask_for_fields)
-    set(FIELD "member(fieldDecl(isExpansionInFileMatching(\"${PATTERN}\")).bind(\"field\"))")
+    set(FIELD "member(fieldDecl(${OURS}).bind(\"field\"))")
     # Filling in a struct of its own is what a function has to do to call others.
     set(ELSEWHERE "anyOf(isArrow(), hasDescendant(memberExpr(isArrow())), unless(hasDescendant(declRefExpr(to(varDecl(hasLocalStorage(), unless(hasType(referenceType()))))))))")
     # What a pointer points to isn't part of the struct, but the elements of an array are.
@@ -245,7 +271,7 @@ endmacro()
 # each call. Nobody can tell what calls a virtual function.
 macro(ask_for_calls)
     file(APPEND "${RESULT}.query"
-        "let ours isExpansionInFileMatching(\"${PATTERN}\")\n"
+        "let ours decl(${OURS})\n"
         "let known functionDecl(ours, unless(cxxMethodDecl(isVirtual())))\n"
         "let body functionDecl(ours, isDefinition(), unless(cxxMethodDecl(ofClass(cxxRecordDecl(isLambda())))))\n"
         "let place decl(ours, anyOf(varDecl(hasGlobalStorage()), fieldDecl(), parmVarDecl()))\n"
@@ -254,6 +280,14 @@ macro(ask_for_calls)
         "match functionDecl(body, forEachDescendant(declRefExpr(to(functionDecl(known).bind(\"taken\"))).bind(\"where\")))\n"
         "match decl(place, forEachDescendant(declRefExpr(to(functionDecl(known).bind(\"value\")))))\n"
         "match functionDecl(body, forEachDescendant(unresolvedLookupExpr(hasAnyDeclaration(functionDecl(known).bind(\"value\")))))\n")
+endmacro()
+
+# Only looks at headers, as what others can call is declared there. The paths come last, as
+# comparing them is the slowest.
+macro(ask_for_results)
+    set(MARKED "hasAttr(\"attr::WarnUnusedResult\")")
+    file(APPEND "${RESULT}.query"
+        "match functionDecl(unless(isImplicit()), unless(returns(voidType())), unless(${MARKED}), unless(returns(hasCanonicalType(hasDeclaration(decl(${MARKED}))))), unless(cxxMethodDecl(ofClass(cxxRecordDecl(isLambda())))), unless(isExpansionInMainFile()), ${OURS}).bind(\"ignorable\")\n")
 endmacro()
 
 # Sets FIELDS and WRITES to what OUTPUT says about them.
@@ -285,6 +319,39 @@ macro(read_fields)
     list(REMOVE_DUPLICATES FIELDS)
 endmacro()
 
+# Sets NAME to the function that starts at COLUMN of the line TEXT, or to nothing if its
+# name isn't on that line.
+macro(read_name)
+    # Several can start on one line.
+    string(LENGTH "${TEXT}" LENGTH)
+    math(EXPR COLUMN "${COLUMN} - 1")
+    if(COLUMN LESS LENGTH)
+        string(SUBSTRING "${TEXT}" ${COLUMN} -1 TEXT)
+    endif()
+    string(REGEX REPLACE "__attribute__ *[(][(][^)]*[)]+" "" TEXT "${TEXT}")
+    set(NAME "")
+    if("${TEXT}" MATCHES "^([^(]*[^A-Za-z0-9_(])?([A-Za-z_][A-Za-z0-9_]*) *[(]")
+        set(NAME "${CMAKE_MATCH_2}")
+    endif()
+endmacro()
+
+# Sets IGNORABLE to what OUTPUT says about it.
+macro(read_results)
+    string(REGEX MATCHALL "\n[^\n:]+:[0-9]+:[0-9]+: note: \"ignorable\" binds here\n[^\n]*"
+        LINES "${OUTPUT}")
+    set(IGNORABLE)
+    foreach(LINE IN LISTS LINES)
+        string(REGEX MATCH "^\n([^:]+):([0-9]+):([0-9]+): [^\n]*\n[ 0-9]*[|] ?(.*)$"
+            IGNORED "${LINE}")
+        set(PLACE "${CMAKE_MATCH_1}|${CMAKE_MATCH_2}")
+        set(COLUMN "${CMAKE_MATCH_3}")
+        set(TEXT "${CMAKE_MATCH_4}")
+        read_name()
+        list(APPEND IGNORABLE "${PLACE}|${NAME}")
+    endforeach()
+    list(REMOVE_DUPLICATES IGNORABLE)
+endmacro()
+
 # Sets VISIBLE, CALLS and TAKEN to what OUTPUT says about them. It has where each
 # function starts, and the first line of it.
 macro(read_calls)
@@ -313,17 +380,7 @@ macro(read_calls)
             endif()
             continue()
         endif()
-        # Several can start on one line.
-        string(LENGTH "${TEXT}" LENGTH)
-        math(EXPR COLUMN "${COLUMN} - 1")
-        if(COLUMN LESS LENGTH)
-            string(SUBSTRING "${TEXT}" ${COLUMN} -1 TEXT)
-        endif()
-        string(REGEX REPLACE "__attribute__ *[(][(][^)]*[)]+" "" TEXT "${TEXT}")
-        set(NAME "")
-        if("${TEXT}" MATCHES "^([^(]*[^A-Za-z0-9_(])?([A-Za-z_][A-Za-z0-9_]*) *[(]")
-            set(NAME "${CMAKE_MATCH_2}")
-        endif()
+        read_name()
         set("FOUND_${WHAT}" "${FILE}|${NUMBER}|${NAME}")
         if("${WHAT}" STREQUAL "visible")
             list(APPEND VISIBLE "${FOUND_visible}")
@@ -392,7 +449,7 @@ macro(measure)
     set(TIDY_CONFIG "{CheckOptions: {readability-function-cognitive-complexity.Threshold: 0, readability-function-cognitive-complexity.IgnoreMacros: true, readability-function-cognitive-complexity.DescribeBasicIncrements: true, readability-function-size.LineThreshold: 0, readability-function-size.ParameterThreshold: 0}}")
     execute_process(
         COMMAND "${CLANG_TIDY}" --quiet -p "${BUILD_DIR}" ${CLANG_ARGS}
-                "--checks=-*,readability-function-cognitive-complexity,readability-function-size"
+                "--checks=-*,readability-function-cognitive-complexity,readability-function-size,bugprone-easily-swappable-parameters"
                 "--config=${TIDY_CONFIG}" "--header-filter=${OURS}" "${SOURCE}"
         WORKING_DIRECTORY "${COMPILE_DIRECTORY}"
         OUTPUT_VARIABLE OUTPUT
@@ -404,7 +461,7 @@ macro(measure)
         # It crashed.
         set(ERROR "${CLANG_TIDY}: ${STATUS}")
     endif()
-    foreach(LIST FIELDS WRITES VISIBLE CALLS TAKEN)
+    foreach(LIST FIELDS WRITES VISIBLE CALLS TAKEN IGNORABLE)
         set(${LIST})
     endforeach()
     if(NOT "${QUERIES}" STREQUAL "")
@@ -416,7 +473,7 @@ macro(measure)
         string(REPLACE "|" "/" ERROR "${ERROR}")
         string(APPEND CODE "list(APPEND FAILED [=====[${SOURCE}|${ERROR}]=====])\n")
     endif()
-    foreach(LIST FUNCTIONS OPENED FIELDS WRITES VISIBLE CALLS TAKEN)
+    foreach(LIST FUNCTIONS OPENED FIELDS WRITES VISIBLE CALLS TAKEN SWAPPABLE IGNORABLE)
         foreach(ITEM IN LISTS ${LIST})
             string(APPEND CODE "list(APPEND ${LIST} [=====[${ITEM}]=====])\n")
         endforeach()
@@ -537,6 +594,8 @@ macro(read_types SUBSYSTEM)
                 if(DEFINED "PLACE_OF_${TYPE}")
                     set("NAME_${TYPE}" "${ITEM}")
                 endif()
+            else()
+                set("STANDS_FOR_${ITEM}" "${REFERS_TO}")
             endif()
         elseif("${KIND}" STREQUAL "member" AND DEFINED "PLACE_OF_${IN_TYPE}")
             set(AT "${FILE}|${LINE}")
@@ -550,12 +609,17 @@ macro(read_types SUBSYSTEM)
             endif()
         elseif("${KIND}" MATCHES "^(function|prototype)$" AND NOT "${ITEM}" MATCHES "^__anon")
             set("SCOPE_AT_${FILE}|${LINE}|${ITEM}" "${SCOPE}")
+            set("RETURNS_AT_${FILE}|${LINE}|${ITEM}" "${REFERS_TO}")
             list(APPEND "NAMES_AT_${FILE}|${LINE}" "${ITEM}")
             if(NOT "${FILE}" MATCHES "${SOURCE_ENDING}")
                 join_scope(QUALIFIED "${SCOPE}" "${ITEM}")
                 list(APPEND "HEADERS_WITH_${QUALIFIED}" "${FILE}")
                 if(FILE IN_LIST HEADERS_${SUBSYSTEM})
                     set("IS_OFFERED_${QUALIFIED}" TRUE)
+                    if(NOT "${ACCESS}" MATCHES "^(private|protected)$"
+                       AND NOT "${SCOPE}::" MATCHES "(^|:)(detail|internal|impl)::")
+                        set("IS_PUBLIC_${SUBSYSTEM}|${QUALIFIED}" TRUE)
+                    endif()
                 endif()
             endif()
             # Not a pointer to one, or a function that returns one.
@@ -940,7 +1004,7 @@ endmacro()
 # see it. Overloads count as one.
 
 # Sets OUT_VAR to the function that starts at PLACE, or to nothing if ctags hasn't found
-# it, such as one that a macro makes.
+# it, such as one that a macro makes. NAMED_AT_<PLACE> is where its name is.
 macro(find_function OUT_VAR PLACE)
     set(START "${PLACE}")
     if(NOT DEFINED "FUNCTION_AT_${START}")
@@ -959,6 +1023,7 @@ macro(find_function OUT_VAR PLACE)
                     list(GET NAMES 0 NAME)
                 endif()
                 set(KEY "${KEY}|${NAME}")
+                set("NAMED_AT_${START}" "${KEY}")
                 set(SCOPE "${SCOPE_AT_${KEY}}")
                 set(IN_CLASS "")
                 if(DEFINED "IS_TYPE_${SCOPE}")
@@ -1139,6 +1204,347 @@ macro(find_few_callers)
     file(WRITE "${DIR}/callers.cmake" "set(FEW_CALLERS [=====[${FEW_CALLERS}]=====])\n")
 endmacro()
 
+# ---- What is easy to get wrong when calling ----------------------------------
+
+# Sets PLACE to where the function <path>|<line>|<name> is, relative to the project, and
+# NAME, IN_CLASS and OWNER to what is known about it. OWNER is empty if it isn't one that
+# others can call.
+macro(find_public FUNCTION)
+    string(REGEX MATCH "^(.*)[|]([0-9]+)[|](.*)$" IGNORED "${FUNCTION}")
+    set(FILE "${CMAKE_MATCH_1}")
+    set(LINE "${CMAKE_MATCH_2}")
+    set(NAME "${CMAKE_MATCH_3}")
+    set(AT "${FUNCTION}")
+    set(IN_CLASS "${SCOPE_AT_${AT}}")
+    join_scope(NAME "${IN_CLASS}" "${NAME}")
+    classify(OWNER KIND "${FILE}")
+    set(AT "${OWNER}|${NAME}")
+    if(NOT OWNER IN_LIST SUBSYSTEMS OR NOT IS_PUBLIC_${AT})
+        set(OWNER "")
+    endif()
+    cmake_path(RELATIVE_PATH FILE BASE_DIRECTORY "${SOURCE_DIR}" OUTPUT_VARIABLE PLACE)
+    string(APPEND PLACE ":${LINE}")
+endmacro()
+
+# Reports the public functions whose parameters the compiler accepts in the wrong order.
+macro(check_swappable)
+    foreach(ENTRY IN LISTS SWAPPABLE)
+        string(REGEX MATCH "^(.*)[|]([^|]*)[|]([^|]*)[|]([0-9]+)$" IGNORED "${ENTRY}")
+        set(FUNCTION "${CMAKE_MATCH_1}")
+        set(FIRST "${CMAKE_MATCH_2}")
+        set(LAST "${CMAKE_MATCH_3}")
+        set(COUNT "${CMAKE_MATCH_4}")
+        find_public("${FUNCTION}")
+        if("${OWNER}" STREQUAL "")
+            continue()
+        endif()
+        find_policy(SWAPPABLE_PARAMETERS ${OWNER} FUNCTION "${NAME}" "${IN_CLASS}")
+        set(SHOWN "${FIRST} and ${LAST}")
+        if(COUNT GREATER 2)
+            set(SHOWN "the ${COUNT} parameters from ${FIRST} to ${LAST}")
+        endif()
+        add_record(LIMITED SWAPPABLE_PARAMETERS "${OWNER}:${NAME}" "${FIRST} ${LAST}" "${PLACE}"
+            "${NAME} takes ${SHOWN} next to each other, and the compiler accepts them in any order"
+            "a call that has them the wrong way round looks right, and compiles."
+            "Give them types of their own, if they are different things, such as a width and a height."
+            "Have it take a struct, whose fields are named in the call."
+            "Keep it, if everybody knows the order, as with a pointer and a size, or x and y.")
+    endforeach()
+endmacro()
+
+# Sets OUT_VAR to TYPE, as ctags has it, and what the typedefs of the project say that it
+# stands for, without const and what is in <>.
+function(find_type_names OUT_VAR TYPE)
+    set(FOUND)
+    foreach(STEP RANGE 0 4)
+        string(REGEX REPLACE "^(typename|struct|union|class|enum):" "" TYPE "${TYPE}")
+        string(REGEX REPLACE "<.*>" "" TYPE "${TYPE}")
+        string(REGEX REPLACE "(^| )(const|volatile|struct|union|class|enum|typename) " "\\1" TYPE
+            "${TYPE}")
+        string(REGEX REPLACE "[ &]+$|^:+" "" TYPE "${TYPE}")
+        if("${TYPE}" MATCHES "^-?$" OR "${TYPE}" IN_LIST FOUND)
+            break()
+        endif()
+        list(APPEND FOUND "${TYPE}")
+        string(REGEX REPLACE "^.*::" "" SHORT "${TYPE}")
+        set(TYPE "${STANDS_FOR_${SHORT}}")
+    endforeach()
+    set(${OUT_VAR} "${FOUND}" PARENT_SCOPE)
+endfunction()
+
+# Reports the public functions that say whether something worked, if callers can ignore it
+# without knowing.
+macro(check_results)
+    foreach(ENTRY IN LISTS IGNORABLE)
+        find_function(FUNCTION "${ENTRY}")
+        set(FUNCTION "${NAMED_AT_${ENTRY}}")
+        # The compiler doesn't expect anyone to use what an operator returns.
+        if("${FUNCTION}" STREQUAL "" OR "${FUNCTION}" MATCHES "[|]operator[^|]*$")
+            continue()
+        endif()
+        find_public("${FUNCTION}")
+        get_property(IS_KNOWN GLOBAL PROPERTY "IS_IGNORABLE_${OWNER}_${NAME}")
+        if("${OWNER}" STREQUAL "" OR IS_KNOWN)
+            continue()
+        endif()
+        find_policy(IGNORABLE_RESULT ${OWNER} FUNCTION "${NAME}" "${IN_CLASS}")
+        if("${LIMITED_LEVEL}" MATCHES "^(OFF)?$")
+            continue()
+        endif()
+        _arch_name_pattern(PATTERN IGNORED "${OWNER}" "" ${LIMITED_LIMIT})
+        find_type_names(NAMES "${RETURNS_AT_${FUNCTION}}")
+        list(FILTER NAMES INCLUDE REGEX "${PATTERN}")
+        if(NOT NAMES)
+            continue()
+        endif()
+        # Overloads count as one.
+        set_property(GLOBAL PROPERTY "IS_IGNORABLE_${OWNER}_${NAME}" TRUE)
+        find_type_names(NAMES "${RETURNS_AT_${FUNCTION}}")
+        list(GET NAMES 0 TYPE)
+        list(GET NAMES -1 REAL_TYPE)
+        set(FOR_TYPE)
+        if(NOT "${REAL_TYPE}" MATCHES "^(bool|_Bool|int|unsigned|size_t|std::.*)$|[*]$")
+            set(FOR_TYPE "Mark ${TYPE} itself instead, if no caller should ignore one.")
+        endif()
+        add_record(LIMITED IGNORABLE_RESULT "${OWNER}:${NAME}" "" "${PLACE}"
+            "${NAME} returns ${TYPE}, and nothing tells a caller who ignores it"
+            "a failure that nobody looks at goes on as if all was well, and shows up somewhere else."
+            "Mark it with [[nodiscard]], or __attribute__((warn_unused_result)) in C before C23, so that the compiler reports each call that ignores it."
+            ${FOR_TYPE}
+            "Have it return nothing, if no caller can do anything about it."
+            "Turn this off for it with BECAUSE, if callers may ignore it.")
+    endforeach()
+endmacro()
+
+# ---- Namespaces --------------------------------------------------------------
+
+# Sets IN_C_<path>|<line> for the lines of FILE that are in an extern "C" { ... }, which
+# ctags doesn't say anything about.
+macro(find_c_lines FILE)
+    read_lines("${FILE}")
+    if(NOT DEFINED "HAS_C_LINES_${FILE}")
+        set("HAS_C_LINES_${FILE}" TRUE)
+        set(NUMBER 1)
+        set(DEPTH -1)
+        set(AT "${FILE}|1")
+        while(DEFINED "LINE_${AT}")
+            set(TEXT "${LINE_${AT}}")
+            if(DEPTH LESS 0 AND "${TEXT}" MATCHES "extern[ \t]*\"C\"[ \t]*({|$)")
+                set(DEPTH 0)
+            endif()
+            if(NOT DEPTH LESS 0)
+                set("IN_C_${AT}" TRUE)
+                string(REGEX MATCHALL "[{}]" BRACES "${TEXT}")
+                foreach(BRACE IN LISTS BRACES)
+                    if("${BRACE}" STREQUAL "{")
+                        math(EXPR DEPTH "${DEPTH} + 1")
+                    else()
+                        math(EXPR DEPTH "${DEPTH} - 1")
+                    endif()
+                endforeach()
+                if(BRACES AND DEPTH LESS 1)
+                    set(DEPTH -1)
+                endif()
+            endif()
+            math(EXPR NUMBER "${NUMBER} + 1")
+            set(AT "${FILE}|${NUMBER}")
+        endwhile()
+    endif()
+endmacro()
+
+# Sets SPACE_PATTERN_<subsystem> to a regular expression for the namespaces that it may
+# use, and SPACE_SHOWN_<subsystem> to what they are called.
+macro(find_space_patterns)
+    foreach(SUBSYSTEM IN LISTS SUBSYSTEMS)
+        if("${OWN_NAMESPACE_${SUBSYSTEM}_LEVEL}" MATCHES "^(OFF)?$")
+            continue()
+        endif()
+        # A name in the code can't have a - in it.
+        string(REPLACE "-" "_" OWN_NAME "${SUBSYSTEM}")
+        string(REPLACE "-" "_" LIBRARY_NAME "${LIBRARY_${SUBSYSTEM}}")
+        set(PATTERNS "${OWN_NAMESPACE_${SUBSYSTEM}_LIMIT}")
+        if("${LIBRARY_NAME}" STREQUAL "")
+            string(REPLACE "{library}::" "" PATTERNS "${PATTERNS}")
+        endif()
+        _arch_name_pattern(PATTERN IGNORED "${OWN_NAME}" "${LIBRARY_NAME}" ${PATTERNS})
+        string(REGEX REPLACE "[$]$" "(::.*)?$" PATTERN "${PATTERN}")
+        set("SPACE_PATTERN_${SUBSYSTEM}" "${PATTERN}")
+        string(REPLACE "{subsystem}" "${OWN_NAME}" PATTERNS "${PATTERNS}")
+        string(REPLACE "{library}" "${LIBRARY_NAME}" PATTERNS "${PATTERNS}")
+        list(JOIN PATTERNS " or " "SPACE_SHOWN_${SUBSYSTEM}")
+    endforeach()
+endmacro()
+
+# Sets IS_OWN to whether SPACE is a namespace that SUBSYSTEM may use. What a header says
+# in another namespace can leave out the names of the ones around it, which IN_SPACE is.
+macro(is_own_space SPACE IN_SPACE)
+    set(IS_OWN FALSE)
+    set(AROUND "${IN_SPACE}")
+    set(FULL "${SPACE}")
+    while(NOT "${AROUND}" STREQUAL "")
+        if(DEFINED "IS_SPACE_${AROUND}::${SPACE}")
+            set(FULL "${AROUND}::${SPACE}")
+            break()
+        elseif(NOT "${AROUND}" MATCHES "::")
+            break()
+        endif()
+        string(REGEX REPLACE "::[^:]*$" "" AROUND "${AROUND}")
+    endwhile()
+    if("${FULL}" MATCHES "${SPACE_PATTERN_${SUBSYSTEM}}")
+        set(IS_OWN TRUE)
+    endif()
+endmacro()
+
+# Adds what FILES of SUBSYSTEM declare in the wrong namespace to OUTSIDE_<namespace>, and
+# those to OUTSIDE. USING are the ones that a header brings in, as <namespace>|<place>.
+macro(find_outside SUBSYSTEM)
+    set(OUTSIDE)
+    set(USING)
+    set(CXX_FILES ${ARGN})
+    list(FILTER CXX_FILES EXCLUDE REGEX "[.]c$")
+    if(C_HEADERS_${SUBSYSTEM})
+        list(FILTER CXX_FILES EXCLUDE REGEX "[.]h$")
+    endif()
+    set(TAGS "")
+    if(CXX_FILES)
+        execute_process(
+            COMMAND "${CTAGS}" --options=NONE -o - --sort=no --output-format=xref
+                    --languages=C++ --map-C++=+.h --kinds-C++=cgstufpvxUn --fields=+aSt
+                    "--fields-C++=+{properties}"
+                    "--_xformat=%K|%{access}|%n|%{C++.properties}|%{typeref}|%s|%N|%F"
+                    ${CXX_FILES}
+            OUTPUT_VARIABLE TAGS
+            ERROR_QUIET)
+    endif()
+    string(REGEX REPLACE "[][;]" " " TAGS "${TAGS}")
+    string(REGEX MATCHALL "[^\n]+" TAGS "${TAGS}")
+    foreach(TAG IN LISTS TAGS)
+        if(NOT "${TAG}" MATCHES
+           "^([a-z]+)[|]([a-z-]*)[|]([0-9]+)[|]([^|]*)[|](.*)[|]([^|]*)[|]([^|]*)[|]([^|]+)$")
+            continue()
+        endif()
+        set(KIND "${CMAKE_MATCH_1}")
+        set(ACCESS "${CMAKE_MATCH_2}")
+        set(LINE "${CMAKE_MATCH_3}")
+        set(PROPERTIES ",${CMAKE_MATCH_4},")
+        set(REFERS_TO "${CMAKE_MATCH_5}")
+        set(SCOPE "${CMAKE_MATCH_6}")
+        set(ITEM "${CMAKE_MATCH_7}")
+        set(FILE "${CMAKE_MATCH_8}")
+        join_scope(QUALIFIED "${SCOPE}" "${ITEM}")
+        if("${KIND}" STREQUAL "namespace")
+            set("IS_SPACE_${QUALIFIED}" TRUE)
+            continue()
+        endif()
+        set(IS_SOURCE FALSE)
+        if("${FILE}" MATCHES "${SOURCE_ENDING}")
+            set(IS_SOURCE TRUE)
+        endif()
+        # What is in a class or a function belongs to that. A namespace without a name
+        # can't clash with anything.
+        if(NOT ("${SCOPE}" STREQUAL "" OR DEFINED "IS_SPACE_${SCOPE}")
+           OR "${SCOPE}::${ITEM}" MATCHES "(^|:)__anon")
+            continue()
+        endif()
+        cmake_path(RELATIVE_PATH FILE BASE_DIRECTORY "${SOURCE_DIR}" OUTPUT_VARIABLE PLACE)
+        string(APPEND PLACE ":${LINE}")
+        if("${KIND}" STREQUAL "using")
+            is_own_space("${ITEM}" "${SCOPE}")
+            # Those of the standard library only have literals such as 10ms.
+            if(NOT IS_SOURCE AND NOT IS_OWN AND NOT "${ITEM}" MATCHES "literals(::|$)")
+                list(APPEND USING "${ITEM}|${PLACE}")
+            endif()
+            continue()
+        elseif("${SCOPE}" MATCHES "${SPACE_PATTERN_${SUBSYSTEM}}"
+               OR "${QUALIFIED}" STREQUAL "main"
+               OR (IS_SOURCE AND "${PROPERTIES}" MATCHES ",static,")
+               OR (IS_SOURCE AND "${KIND}" STREQUAL "variable"
+                   AND "${PROPERTIES}${REFERS_TO}" MATCHES ",constexpr,|:const "))
+            continue()
+        endif()
+        find_c_lines("${FILE}")
+        set(AT "${FILE}|${LINE}")
+        _arch_escape(ESCAPED "${ITEM}")
+        # One with its scope in front has been declared in there before, and so has the
+        # template of a specialisation.
+        if(IN_C_${AT} OR "${LINE_${AT}}" MATCHES "extern[ \t]*\"C\""
+           OR "${LINE_${AT}}" MATCHES "::[ \t]*${ESCAPED}([^A-Za-z0-9_]|$)"
+           OR "${LINE_${AT}}" MATCHES "(^|[^A-Za-z0-9_])${ESCAPED}[ \t]*<")
+            continue()
+        endif()
+        set(SPACE "::${SCOPE}")
+        if(NOT SPACE IN_LIST OUTSIDE)
+            list(APPEND OUTSIDE "${SPACE}")
+            set("OUTSIDE_${SPACE}" "")
+            set("OUTSIDE_AT_${SPACE}" "${PLACE}")
+        endif()
+        if(NOT ITEM IN_LIST "OUTSIDE_${SPACE}")
+            list(APPEND "OUTSIDE_${SPACE}" "${ITEM}")
+        endif()
+    endforeach()
+endmacro()
+
+# Reports the C++ of SUBSYSTEM, whose files are after it, that isn't in its own namespace.
+macro(check_namespaces SUBSYSTEM)
+    find_outside(${SUBSYSTEM} ${ARGN})
+    set(EXPECTED "${SPACE_SHOWN_${SUBSYSTEM}}")
+    foreach(SPACE IN LISTS OUTSIDE)
+        set(NAMES "${OUTSIDE_${SPACE}}")
+        list(LENGTH NAMES COUNT)
+        if(COUNT GREATER 4)
+            list(SUBLIST NAMES 0 3 NAMES)
+            math(EXPR MORE "${COUNT} - 3")
+            list(APPEND NAMES "${MORE} more")
+        endif()
+        list(JOIN NAMES ", " NAMES)
+        string(REGEX REPLACE ", ([^,]*)$" " and \\1" NAMES "${NAMES}")
+        set(VERB "are")
+        if(COUNT EQUAL 1)
+            set(VERB "is")
+        endif()
+        string(REGEX REPLACE "^::" "" SPACE_NAME "${SPACE}")
+        set(OTHER "")
+        foreach(CANDIDATE IN LISTS SUBSYSTEMS)
+            if(NOT "${CANDIDATE}" STREQUAL "${SUBSYSTEM}" AND NOT "${SPACE_NAME}" STREQUAL ""
+               AND DEFINED "SPACE_PATTERN_${CANDIDATE}"
+               AND "${SPACE_NAME}" MATCHES "${SPACE_PATTERN_${CANDIDATE}}")
+                set(OTHER "${CANDIDATE}")
+            endif()
+        endforeach()
+        # With the number, accepting it doesn't cover what is added later.
+        set(SUBJECT "${SUBSYSTEM}:${SPACE_NAME}")
+        set(WHERE "in the namespace ${SPACE_NAME}")
+        set(WHY "whoever reads a name can't tell that it comes from ${SUBSYSTEM}, and it can clash with another.")
+        set(ADVICE)
+        if("${SPACE_NAME}" STREQUAL "")
+            set(SUBJECT "${SUBSYSTEM}:global")
+            set(WHERE "in no namespace")
+        elseif(NOT "${OTHER}" STREQUAL "")
+            string(APPEND WHERE ", which is that of ${OTHER}")
+            set(WHY "code in there can use all of ${OTHER} without naming it, so nobody sees which of the two depends on the other.")
+            set(ADVICE "Move it to ${OTHER}, if that is where it belongs.")
+        endif()
+        add_record(OWN_NAMESPACE_${SUBSYSTEM} OWN_NAMESPACE "${SUBJECT}" ${COUNT}
+            "${OUTSIDE_AT_${SPACE}}"
+            "${NAMES} of ${SUBSYSTEM} ${VERB} ${WHERE}, and not in ${EXPECTED}"
+            "${WHY}"
+            "Put it in ${EXPECTED}, or in a namespace inside that."
+            ${ADVICE}
+            "Put it in a namespace without a name, if only one source file needs it."
+            "Give ${SUBSYSTEM} a pattern of its own with BECAUSE, if something else says what it has to be called.")
+    endforeach()
+    foreach(ENTRY IN LISTS USING)
+        string(REGEX MATCH "^([^|]*)[|](.*)$" IGNORED "${ENTRY}")
+        set(SPACE "${CMAKE_MATCH_1}")
+        set(PLACE "${CMAKE_MATCH_2}")
+        add_record(OWN_NAMESPACE_${SUBSYSTEM} OWN_NAMESPACE ${SUBSYSTEM} "using ${SPACE}" "${PLACE}"
+            "a header of ${SUBSYSTEM} has using namespace ${SPACE}"
+            "everyone who includes it gets all of those names as well, without seeing where they come from."
+            "Write ${SPACE}:: in front of the names that the header needs."
+            "Move it to the source files, or into the functions that need it.")
+    endforeach()
+endmacro()
+
 # ---- Interfaces --------------------------------------------------------------
 
 # Reports the interfaces that only one class in the whole project implements. A fake in
@@ -1202,7 +1608,8 @@ macro(functions)
     include("${SETTINGS}")
     include("${DIR}/headers.cmake")
     set(FOUND "")
-    foreach(LIST FAILED FUNCTIONS OPENED FIELDS WRITES VISIBLE CALLS TAKEN TYPES FLAGS)
+    foreach(LIST FAILED FUNCTIONS OPENED FIELDS WRITES VISIBLE CALLS TAKEN SWAPPABLE IGNORABLE
+            TYPES FLAGS)
         set(${LIST})
     endforeach()
     file(GLOB_RECURSE RESULTS "${FUNCTIONS_DIR}/*.cmake")
@@ -1211,7 +1618,7 @@ macro(functions)
         include("${RESULT}")
     endforeach()
     # Several files can have the same header.
-    foreach(LIST FUNCTIONS OPENED FIELDS CALLS TAKEN)
+    foreach(LIST FUNCTIONS OPENED FIELDS CALLS TAKEN SWAPPABLE IGNORABLE)
         list(REMOVE_DUPLICATES ${LIST})
     endforeach()
     foreach(NUMBER RANGE 1 ${NARROW_COUNT})
@@ -1226,6 +1633,7 @@ macro(functions)
             classify(OWNER KIND "${FILE}")
             list(APPEND FILES_OF_${OWNER} "${FILE}")
         endforeach()
+        find_space_patterns()
         foreach(SUBSYSTEM IN LISTS SUBSYSTEMS)
             set(FILES ${FILES_${SUBSYSTEM}} ${FILES_OF_${SUBSYSTEM}})
             list(REMOVE_DUPLICATES FILES)
@@ -1237,6 +1645,9 @@ macro(functions)
             endforeach()
             if(EXISTING)
                 read_types(${SUBSYSTEM} ${EXISTING})
+                if(DEFINED "SPACE_PATTERN_${SUBSYSTEM}")
+                    check_namespaces(${SUBSYSTEM} ${EXISTING})
+                endif()
             endif()
         endforeach()
         foreach(TYPE IN LISTS TYPES)
@@ -1264,6 +1675,8 @@ macro(functions)
         check_type()
     endforeach()
     check_flags()
+    check_swappable()
+    check_results()
     check_fields()
     check_interfaces()
 

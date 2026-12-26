@@ -1100,6 +1100,137 @@ int wire_outer(int x) {
     return inner(1);
 }'" "as clang can't compile them" "!max-routing-complexity"
 
+check "calls inside a library that was fetched" pass "" \
+    "policy '$routing' && mkdir -p build/_deps/big && echo 'struct big { int size; };
+static inline int big_inner(struct big* one) { return one->size; }
+static inline int big_outer(struct big* one) { return big_inner(one); }' > build/_deps/big/big.h &&
+     last CMakeLists.txt 'target_include_directories(audio PRIVATE \${CMAKE_BINARY_DIR}/_deps/big)' &&
+     last audio/src/audio.c '#include \"big.h\"
+int audio_big(void);
+int audio_big(void) { struct big one = { 1 }; return big_outer(&one); }' && configure && build &&
+     grep -rq audio_big build/architecture/functions --include=*.cmake &&
+     ! grep -r big_inner build/architecture/functions --include=*.cmake" "!error:"
+
+# ---- What is easy to get wrong when calling ----------------------------------
+
+ignorable="arch_policy(GLOBAL IGNORABLE_RESULT WARN)"
+check "a result that callers can ignore" pass "" \
+    "policy '$ignorable' && last audio/include/kit/audio.h '#include <stdbool.h>
+enum audio_status { AUDIO_FINE };
+bool audio_open(int device);
+__attribute__((warn_unused_result)) bool audio_close(int device);
+enum audio_status audio_flush(void);
+const char* audio_error(void);' && last audio/src/audio.c 'bool audio_loose(void);
+bool audio_loose(void) { return true; }'" \
+    "audio/include/kit/audio.h:12: warning: audio_open returns bool, and nothing tells a caller who ignores it [ignorable-result]" \
+    "audio.h:14: warning: audio_flush returns audio_status," "2. Mark audio_status itself instead" \
+    "ignorable-result | audio:audio_open | |" "Architecture warnings: 2, notes: 0" LAST
+check "a result that callers can ignore in C++" pass "" \
+    "policy '$ignorable' && last panel/include/panel/panel.hpp 'namespace panel {
+using Ok = bool;
+struct LoadResult { bool operator==(const LoadResult&) const = default; };
+struct [[nodiscard]] Status {};
+class Store {
+public:
+    static LoadResult
+    load(int from);
+    Ok save();
+    Status check();
+    explicit operator bool() const;
+private:
+    bool secret();
+};
+template <class T> LoadResult parse(T from);
+[[nodiscard]] bool good();
+namespace detail { bool hidden(); }
+}'" \
+    "panel.hpp:13: warning: panel::Store::load returns LoadResult," \
+    "panel.hpp:14: warning: panel::Store::save returns Ok," "panel.hpp:20: warning: panel::parse returns LoadResult," \
+    "!Mark Ok itself" "Architecture warnings: 3, notes: 0" LAST
+check "results of the project's own types" pass "" \
+    "policy 'arch_policy(GLOBAL IGNORABLE_RESULT \"*_stage\" WARN)' && last audio/include/kit/audio.h '#include <stdbool.h>
+typedef enum { AUDIO_DONE } audio_stage;
+typedef audio_stage audio_step;
+bool audio_open(void);
+audio_step audio_next(void);'" \
+    "warning: audio_next returns audio_step," "Architecture warnings: 1, notes: 0" LAST
+check "results that may be ignored" pass "" \
+    "policy '$ignorable
+arch_policy(FUNCTION show_all IGNORABLE_RESULT OFF BECAUSE \"nobody can do anything about it\")
+arch_policy(CLASS Dial IGNORABLE_RESULT OFF BECAUSE test)' &&
+     last panel/include/panel/panel.hpp 'namespace panel { bool show_all(); struct Dial { bool turn(); }; }'" "!warning"
+check "no clang-query for results" pass "-DCLANG_QUERY_EXECUTABLE=" "policy '$ignorable'" \
+    "as clang-query wasn't found: IGNORABLE_RESULT [unchecked]" LAST
+swappable="arch_policy(GLOBAL SWAPPABLE_PARAMETERS WARN)"
+check "parameters that are easy to swap" pass "" \
+    "policy '$swappable' && last audio/include/kit/audio.h 'void audio_resize(int width, int height);
+void audio_name(int device, const char* name);' &&
+     last audio/src/audio.c 'static void private_one(int width, int height) { (void)width; (void)height; }
+void audio_resize(int width, int height) { private_one(width, 1); (void)height; }
+void audio_name(int device, const char* name) { (void)device; (void)name; }' &&
+     last panel/include/panel/panel.hpp 'namespace panel { struct Box { Box(int from,
+    int to, long step); int size; private: void set(int from, int to); }; }' &&
+     last panel/src/panel.cpp 'panel::Box::Box(int from,
+    int to, long step) : size(to) { (void)from; (void)step; }
+void panel::Box::set(int from, int to) { (void)from; (void)to; }'" \
+    "audio/src/audio.c:6: warning: audio_resize takes width and height next to each other, and the compiler accepts them in any order [swappable-parameters]" \
+    "panel/src/panel.cpp:5: warning: panel::Box::Box takes the 3 parameters from from to step next to each other" \
+    "swappable-parameters | audio:audio_resize | width height |" "Architecture warnings: 2, notes: 0" LAST
+check "parameters that everybody knows" pass "" \
+    "policy '$swappable
+arch_policy(FUNCTION audio_resize SWAPPABLE_PARAMETERS OFF BECAUSE test)' &&
+     last audio/include/kit/audio.h 'void audio_resize(int width, int height);' &&
+     last audio/src/audio.c 'void audio_resize(int width, int height) { (void)width; (void)height; }'" "!warning"
+
+# ---- Namespaces --------------------------------------------------------------
+
+own_space="arch_policy(GLOBAL OWN_NAMESPACE WARN)"
+check "C++ outside its namespace" pass "" \
+    "policy '$own_space' && last panel/include/panel/panel.hpp '#include <chrono>
+using namespace std;
+struct Loose { void run(); int x; };
+enum Kind { FIRST };
+namespace kit { namespace audio { int spy(); int spy2(); int spy3(); int spy4(); int spy5(); } }
+namespace other { int one(); }' &&
+     last panel/src/panel.cpp 'int leak() { return 1; }'" \
+    "panel/src/panel.cpp:5: warning: leak, Loose and Kind of panel are in no namespace, and not in panel [own-namespace]" \
+    "panel.hpp:10: warning: spy, spy2, spy3 and 2 more of panel are in the namespace kit::audio, which is that of audio, and not in panel [" \
+    "code in there can use all of audio without naming it" "Move it to audio, if that is where it belongs." \
+    "panel.hpp:11: warning: one of panel is in the namespace other, and not in panel [" \
+    "panel.hpp:7: warning: a header of panel has using namespace std [" \
+    "own-namespace | panel:global | 3 |" "own-namespace | panel:kit::audio | 5 |" \
+    "Architecture warnings: 4, notes: 0" LAST
+check "C++ in its namespace" pass "" \
+    "policy '$own_space' && last panel/include/panel/panel.hpp '#include <chrono>
+namespace panel { using namespace std::chrono_literals; namespace inner { struct Part {}; } using namespace inner; }
+template <> struct std::hash<panel::Part> {};
+namespace std { template <> struct hash<char**> {}; }
+extern \"C\" { int c_one(int);
+#define TWICE(x) ((x) + (x))
+struct c_two { int y; };
+}
+extern \"C\" int c_three();' &&
+     last panel/src/panel.cpp 'namespace { int hidden() { return 1; } }
+static int mine() { return hidden(); }
+constexpr int kMost = 3;
+using namespace std;
+namespace panel::detail { int fine() { struct Local {}; return mine() + kMost; } }
+int c_three() { return TWICE(1); }' && replace panel/src/panel.cpp 'int c_three' 'extern \"C\" int c_three'" "!warning"
+check "the namespace of a library" pass "" \
+    "policy '$own_space' && replace CMakeLists.txt 'add_subsystem(panel' 'add_subsystem(panel
+    LIBRARY desk'  && last panel/include/panel/panel.hpp 'namespace desk::panel { void fine(); }
+namespace desk { void not_fine(); }'" \
+    "show of panel is in the namespace panel, and not in desk::panel [" \
+    "not_fine of panel is in the namespace desk, and not in desk::panel [" "Architecture warnings: 2, notes: 0" LAST
+check "another namespace" pass "" \
+    "policy 'arch_policy(GLOBAL OWN_NAMESPACE \"ui::{Subsystem}\" \"{subsystem}\" FAIL)' &&
+     last panel/include/panel/panel.hpp 'namespace ui::Panel::more { void fine(); }'" "!error:"
+check "more outside a namespace than was accepted" pass "" \
+    "policy '$own_space' && mkdir -p conf && echo 'own-namespace | panel:global | 1 | it was there before' > conf/architecture_accepted.txt &&
+     last panel/include/panel/panel.hpp 'void one();' && configure && build > first 2>&1 && ! grep 'warning:' first &&
+     last panel/include/panel/panel.hpp 'void two();'" \
+    "one and two of panel are in no namespace" "own-namespace | panel:global | 2 |" LAST
+
 # ---- What can't be measured --------------------------------------------------
 
 check "no clang-tidy" pass "-DCLANG_TIDY_EXECUTABLE=/bin/true" "true" \
@@ -1393,6 +1524,14 @@ arch_policy(SUBSYSTEM audio LINKS_ALONE WARN BECAUSE \"no\")"' "which is FINAL"
 check "a rule that isn't in the preset" pass "" \
     'policy "arch_preset(recommended)
 arch_policy(GLOBAL MAX_FUNCTION_LINES 90 FAIL BECAUSE test)"' "!error:"
+check "other patterns than those of the preset" pass "" \
+    'policy "arch_preset(recommended)
+arch_policy(GLOBAL OWN_NAMESPACE \"{subsystem}\" FAIL)
+arch_policy(GLOBAL IGNORABLE_RESULT bool WARN)"' "!error:"
+check "other patterns than those that a rule has" configure "" \
+    'policy "arch_preset(recommended)
+arch_policy(SUBSYSTEM panel OWN_NAMESPACE \"ui::{subsystem}\" WARN)"' \
+    "OWN_NAMESPACE) isn't the same as what applies more widely, so it needs BECAUSE"
 check "a preset that isn't there" configure "" \
     'policy "arch_preset(strict)"' "there is no such preset. There are: recommended"
 check "two presets" configure "" \
