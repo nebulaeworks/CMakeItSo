@@ -11,7 +11,8 @@
 #
 #   SOURCE_DIR, BUILD_DIR, GENERATOR, CLANG_TIDY
 #   CLANG_QUERY, QUERIES        what policies are about: FIELDS for who uses which, CALLS,
-#                               RESULTS for the ones that can be ignored, and THROWS
+#                               RESULTS for the ones that can be ignored, THROWS, and
+#                               OWNERS for new and delete
 #   THROW_SETS                  a matcher for the types that may be thrown, for each
 #                               different ERROR_STYLE
 #   CLANG_ARGS_C, CLANG_ARGS_CXX  more options for both of them
@@ -39,6 +40,8 @@
 #              throw that number n of THROW_SETS doesn't allow, and the function that it is
 #              in. The type is empty if it isn't a class or enum, and the function if there
 #              is none
+#   OWNED      <new or delete>|<path>|<line>|<path>|<line>|<name>, for each one that no smart
+#              pointer takes, and the function that it is in
 #
 # SETTINGS, for the other one, is the file that architectureCheck.cmake describes. This
 # uses:
@@ -228,13 +231,15 @@ macro(read_functions)
     endforeach()
 endmacro()
 
-# Runs the QUERIES of clang-query, which are any of FIELDS, CALLS, RESULTS and THROWS, and
-# sets what they are about.
+# Runs the QUERIES of clang-query, which are any of FIELDS, CALLS, RESULTS, THROWS and
+# OWNERS, and sets what they are about.
 macro(run_queries)
     path_pattern(PATTERN "${SOURCE_DIR}/")
     # FetchContent puts libraries in here, which can be very big.
     path_pattern(FETCHED "${BUILD_DIR}/_deps/")
     set(OURS "isExpansionInFileMatching(\"${PATTERN}\"), unless(isExpansionInFileMatching(\"${FETCHED}\"))")
+    # A lambda counts for the function that it is in, and nobody wrote the implicit ones.
+    set(NAMED "functionDecl(unless(isImplicit()), unless(cxxMethodDecl(ofClass(cxxRecordDecl(isLambda())))))")
     file(WRITE "${RESULT}.query" "set bind-root false\nset output diag\n")
     if("FIELDS" IN_LIST QUERIES)
         ask_for_fields()
@@ -247,6 +252,9 @@ macro(run_queries)
     endif()
     if("THROWS" IN_LIST QUERIES AND NOT "${SOURCE}" MATCHES "[.]c$")
         ask_for_throws()
+    endif()
+    if("OWNERS" IN_LIST QUERIES AND NOT "${SOURCE}" MATCHES "[.]c$")
+        ask_for_owners()
     endif()
     execute_process(
         COMMAND "${CLANG_QUERY}" -p "${BUILD_DIR}" ${CLANG_ARGS} -f "${RESULT}.query" "${SOURCE}"
@@ -262,6 +270,7 @@ macro(run_queries)
     read_calls()
     read_results()
     read_throws()
+    read_owners()
 endmacro()
 
 macro(ask_for_fields)
@@ -328,9 +337,26 @@ macro(ask_for_throws)
             "let new allOf(has(expr(unless(isTypeDependent()), unless(hasType(hasCanonicalType(fits))), optionally(named))), unless(hasAncestor(compoundStmt(body, takessome, hasDescendant(same)))))\n"
             "let other varDecl(unless(hasType(qualType(anyOf(hasCanonicalType(fits), hasCanonicalType(references(qualType(fits)))))))).bind(\"again\")\n"
             "let passed allOf(unless(has(expr())), hasAncestor(cxxCatchStmt().bind(\"handler\")), hasAncestor(cxxCatchStmt(equalsBoundNode(\"handler\"), has(other))), unless(hasAncestor(compoundStmt(body, takessome, hasDescendant(varDecl(equalsBoundNode(\"again\"), holds))))))\n"
-            "match cxxThrowExpr(${OURS}, forCallable(decl().bind(\"in\")), optionally(hasAncestor(functionDecl(unless(cxxMethodDecl(ofClass(cxxRecordDecl(isLambda()))))).bind(\"raiser\"))), stmt().bind(\"throw\"), anyOf(new, passed), unless(hasAncestor(compoundStmt(body, takesall))), stmt().bind(\"throw${NUMBER}\"))\n")
+            "match cxxThrowExpr(${OURS}, forCallable(decl().bind(\"in\")), optionally(hasAncestor(${NAMED}.bind(\"raiser\"))), stmt().bind(\"throw\"), anyOf(new, passed), unless(hasAncestor(compoundStmt(body, takesall))), stmt().bind(\"throw${NUMBER}\"))\n")
         math(EXPR NUMBER "${NUMBER} + 1")
     endforeach()
+endmacro()
+
+# Finds each delete, and each new that doesn't go straight into a smart pointer. In a
+# template, nobody can tell what some initializers are for until it is used. Placement new
+# makes nothing that has to be deleted, but std::nothrow looks like it. What few expressions
+# are comes first, as the rest takes longer.
+macro(ask_for_owners)
+    file(APPEND "${RESULT}.query"
+        "let smart cxxRecordDecl(isSameOrDerivedFrom(hasAnyName(\"std::unique_ptr\", \"std::shared_ptr\")))\n"
+        "let issmart hasType(hasCanonicalType(anyOf(hasDeclaration(smart), pointsTo(smart))))\n"
+        "let resets anyOf(cxxMemberCallExpr(callee(cxxMethodDecl(hasName(\"reset\"))), on(issmart)), callExpr(callee(cxxDependentScopeMemberExpr(hasMemberName(\"reset\")))))\n"
+        "let takes expr(anyOf(cxxConstructExpr(issmart), cxxUnresolvedConstructExpr(), resets))\n"
+        "let taken hasParent(expr(anyOf(takes, implicitCastExpr(hasParent(takes)))))\n"
+        "let unclear allOf(isTypeDependent(), hasParent(expr(anyOf(parenListExpr(), initListExpr()))))\n"
+        "let nothrow hasType(hasCanonicalType(hasDeclaration(namedDecl(hasName(\"std::nothrow_t\")))))\n"
+        "let made cxxNewExpr(unless(hasAnyPlacementArg(unless(nothrow))), unless(taken), unless(unclear))\n"
+        "match expr(anyOf(cxxNewExpr(), cxxDeleteExpr()), ${OURS}, anyOf(expr(made).bind(\"made\"), cxxDeleteExpr().bind(\"deleted\")), optionally(hasAncestor(${NAMED}.bind(\"by\"))))\n")
 endmacro()
 
 # Sets FIELDS and WRITES to what OUTPUT says about them.
@@ -433,6 +459,34 @@ macro(read_throws)
         endif()
     endforeach()
     list(REMOVE_DUPLICATES THROWN)
+endmacro()
+
+# Sets OWNED to what OUTPUT says about it. The function comes before what it does.
+macro(read_owners)
+    string(REGEX MATCHALL
+        "\n[^\n:]+:[0-9]+:[0-9]+: note: \"(by|made|deleted)\" binds here\n[^\n]*" LINES "${OUTPUT}")
+    set(OWNED)
+    set(BY "||")
+    foreach(LINE IN LISTS LINES)
+        string(REGEX MATCH "^\n([^:]+):([0-9]+):([0-9]+): note: \"([a-z]+)\" binds here\n[ 0-9]*[|] ?(.*)$"
+            IGNORED "${LINE}")
+        set(PLACE "${CMAKE_MATCH_1}|${CMAKE_MATCH_2}")
+        set(COLUMN "${CMAKE_MATCH_3}")
+        set(WHAT "${CMAKE_MATCH_4}")
+        set(TEXT "${CMAKE_MATCH_5}")
+        if("${WHAT}" STREQUAL "by")
+            read_name()
+            set(BY "${PLACE}|${NAME}")
+            continue()
+        endif()
+        set(HOW "new")
+        if("${WHAT}" STREQUAL "deleted")
+            set(HOW "delete")
+        endif()
+        list(APPEND OWNED "${HOW}|${PLACE}|${BY}")
+        set(BY "||")
+    endforeach()
+    list(REMOVE_DUPLICATES OWNED)
 endmacro()
 
 # Sets TYPE to what a throw is about, as the code has it: TEXT is the throw,
@@ -573,7 +627,7 @@ macro(measure)
         # It crashed.
         set(ERROR "${CLANG_TIDY}: ${STATUS}")
     endif()
-    foreach(LIST FIELDS WRITES VISIBLE CALLS TAKEN IGNORABLE THROWN)
+    foreach(LIST FIELDS WRITES VISIBLE CALLS TAKEN IGNORABLE THROWN OWNED)
         set(${LIST})
     endforeach()
     if(NOT "${QUERIES}" STREQUAL "")
@@ -585,7 +639,8 @@ macro(measure)
         string(REPLACE "|" "/" ERROR "${ERROR}")
         string(APPEND CODE "list(APPEND FAILED [=====[${SOURCE}|${ERROR}]=====])\n")
     endif()
-    foreach(LIST FUNCTIONS OPENED FIELDS WRITES VISIBLE CALLS TAKEN SWAPPABLE IGNORABLE THROWN)
+    foreach(LIST FUNCTIONS OPENED FIELDS WRITES VISIBLE CALLS TAKEN SWAPPABLE IGNORABLE THROWN
+            OWNED)
         foreach(ITEM IN LISTS ${LIST})
             string(APPEND CODE "list(APPEND ${LIST} [=====[${ITEM}]=====])\n")
         endforeach()
@@ -714,6 +769,10 @@ macro(read_types SUBSYSTEM)
             set("TYPE_AT_${AT}" "${IN_TYPE}")
             # Statics aren't part of an object.
             if(NOT "${PROPERTIES}" MATCHES ",static,")
+                if(HAS_POINTER_RULE AND FILE IN_LIST HEADERS_${SUBSYSTEM}
+                   AND NOT "${SCOPE}::" MATCHES "(^|:)(detail|internal|impl)::")
+                    list(APPEND POINTERS "${FILE}|${LINE}|${ITEM}|${REFERS_TO}|${SCOPE}")
+                endif()
                 math(EXPR "FIELDS_OF_${IN_TYPE}" "${FIELDS_OF_${IN_TYPE}} + 1")
                 if("${ACCESS}" STREQUAL "public")
                     math(EXPR "VISIBLE_FIELDS_OF_${IN_TYPE}" "${VISIBLE_FIELDS_OF_${IN_TYPE}} + 1")
@@ -1503,6 +1562,38 @@ macro(check_returned_errors)
     endforeach()
 endmacro()
 
+# Sets NAME to the function <path>|<line>|<name>, and IN_CLASS to its class. If there is none
+# around LINE of FILE, NAME is the innermost class there, or else the file.
+macro(find_around FUNCTION FILE LINE)
+    set(IN_CLASS "")
+    set(NAME "")
+    if(NOT "${FUNCTION}" STREQUAL "||")
+        find_function(NAME "${FUNCTION}")
+        set(IN_CLASS "${CLASS_OF_${NAME}}")
+        string(REGEX REPLACE "^.*[|]" "" NAME "${NAME}")
+    endif()
+    if("${NAME}" STREQUAL "")
+        set(SMALLEST 0)
+        foreach(TYPE_AROUND IN LISTS TYPES)
+            if(NOT "${PLACE_OF_${TYPE_AROUND}}" MATCHES "^(.*):([0-9]+)$"
+               OR NOT "${CMAKE_MATCH_1}" STREQUAL "${FILE}" OR CMAKE_MATCH_2 GREATER "${LINE}")
+                continue()
+            endif()
+            set(SIZE "${LINES_OF_${TYPE_AROUND}}")
+            math(EXPR AFTER "${CMAKE_MATCH_2} + ${SIZE}")
+            if("${LINE}" LESS AFTER AND (SMALLEST EQUAL 0 OR SIZE LESS SMALLEST))
+                set(SMALLEST "${SIZE}")
+                set(IN_CLASS "${NAME_${TYPE_AROUND}}")
+            endif()
+        endforeach()
+        set(NAME "${IN_CLASS}")
+    endif()
+    if("${NAME}" STREQUAL "")
+        set(NAME "${FILE}")
+        cmake_path(RELATIVE_PATH NAME BASE_DIRECTORY "${SOURCE_DIR}")
+    endif()
+endmacro()
+
 # Reports each throw that the ERROR_STYLE of its subsystem doesn't allow, once for each
 # function and type.
 macro(check_thrown)
@@ -1519,15 +1610,8 @@ macro(check_thrown)
         if(NOT OWNER IN_LIST SUBSYSTEMS OR NOT "${THROW_SET_${OWNER}}" STREQUAL "${NUMBER}")
             continue()
         endif()
+        find_around("${RAISER}" "${THROWN_IN}" "${THROWN_AT}")
         cmake_path(RELATIVE_PATH THROWN_IN BASE_DIRECTORY "${SOURCE_DIR}")
-        set(NAME "")
-        if(NOT "${RAISER}" STREQUAL "||")
-            find_function(NAME "${RAISER}")
-            string(REGEX REPLACE "^.*[|]" "" NAME "${NAME}")
-        endif()
-        if("${NAME}" STREQUAL "")
-            set(NAME "${THROWN_IN}")
-        endif()
         if("${TYPE}" STREQUAL "")
             set(TYPE "something that isn't a class")
         endif()
@@ -1557,6 +1641,153 @@ macro(check_thrown)
             "${ADVICE}"
             "Give ${OWNER} an ERROR_STYLE of its own with BECAUSE, if failure means something else there."
             "Keep it, if something else in ${OWNER} always catches it.")
+    endforeach()
+endmacro()
+
+# ---- Who owns what -----------------------------------------------------------
+
+# Reports the functions that use new or delete themselves, once for each of the two.
+macro(check_owned)
+    foreach(ENTRY IN LISTS OWNED)
+        string(REGEX MATCH "^([a-z]+)[|]([^|]*)[|]([0-9]+)[|](.*)$" IGNORED "${ENTRY}")
+        set(HOW "${CMAKE_MATCH_1}")
+        set(OWNED_IN "${CMAKE_MATCH_2}")
+        set(OWNED_AT "${CMAKE_MATCH_3}")
+        set(BY "${CMAKE_MATCH_4}")
+        classify(OWNER KIND "${OWNED_IN}")
+        if(NOT OWNER IN_LIST SUBSYSTEMS)
+            continue()
+        endif()
+        find_around("${BY}" "${OWNED_IN}" "${OWNED_AT}")
+        get_property(IS_KNOWN GLOBAL PROPERTY "IS_OWNED_${OWNER}_${NAME}_${HOW}")
+        if(IS_KNOWN)
+            continue()
+        endif()
+        set_property(GLOBAL PROPERTY "IS_OWNED_${OWNER}_${NAME}_${HOW}" TRUE)
+        find_policy(RAW_OWNERSHIP ${OWNER} FUNCTION "${NAME}" "${IN_CLASS}")
+        cmake_path(RELATIVE_PATH OWNED_IN BASE_DIRECTORY "${SOURCE_DIR}")
+        set(TEXT "${NAME} makes something with new, so somebody has to remember to delete it")
+        set(ADVICE "Make it with std::make_unique, or std::make_shared if several own it, and pass that on.")
+        if("${HOW}" STREQUAL "delete")
+            set(TEXT "${NAME} deletes something itself, so it has to know that nobody else does or still uses it")
+            set(ADVICE "Have a std::unique_ptr own it from where it is made, with a deleter of its own if it needs one.")
+        endif()
+        add_record(LIMITED RAW_OWNERSHIP "${OWNER}:${NAME}" "${HOW}" "${OWNED_IN}:${OWNED_AT}"
+            "${TEXT}"
+            "nothing in the code says who owns it, and an early return or an exception in between loses it."
+            "${ADVICE}"
+            "Use a plain variable, or a container such as std::vector, if it doesn't need to be on the heap by itself."
+            "Turn this off with BECAUSE for the CLASS whose only job is to own it.")
+    endforeach()
+endmacro()
+
+# Sets OUT_VAR to what TYPE, as ctags has it, is if it refers to something elsewhere: a
+# pointer, a reference or a view. It is empty if it doesn't, or if it is a pointer to a
+# function or a member. Looks through the typedefs of the project.
+function(find_reference OUT_VAR TYPE)
+    set(${OUT_VAR} "" PARENT_SCOPE)
+    foreach(STEP RANGE 0 4)
+        string(REGEX REPLACE "^(typename|struct|union|class|enum):" "" TYPE "${TYPE}")
+        string(REGEX REPLACE "<.*>" "" TYPE "${TYPE}")
+        if("${TYPE}" MATCHES "[(]|::[*]")
+            return()
+        elseif("${TYPE}" MATCHES "[*]")
+            set(${OUT_VAR} "a pointer" PARENT_SCOPE)
+            return()
+        elseif("${TYPE}" MATCHES "&")
+            set(${OUT_VAR} "a reference" PARENT_SCOPE)
+            return()
+        elseif("${TYPE}" MATCHES "(^|[: ])((basic_|w|u8|u16|u32)?string_view|span|reference_wrapper)( |$)")
+            set(${OUT_VAR} "a ${CMAKE_MATCH_2}" PARENT_SCOPE)
+            return()
+        endif()
+        string(REGEX REPLACE "^.*[: ]" "" SHORT "${TYPE}")
+        set(TYPE "${STANDS_FOR_${SHORT}}")
+        if("${TYPE}" STREQUAL "")
+            return()
+        endif()
+    endforeach()
+endfunction()
+
+# Sets OUT_VAR to whether the field on LINE of FILE has a comment with words in it, on the
+# same line or right above it. The fields on the lines in IS_POINTER_AT_<path>|<line> can
+# share the one above the first of them.
+function(has_own_comment OUT_VAR FILE LINE)
+    set(${OUT_VAR} TRUE PARENT_SCOPE)
+    set(AT "${FILE}|${LINE}")
+    if("${LINE_${AT}}" MATCHES "(//|/[*]).*[A-Za-z]")
+        return()
+    endif()
+    set(IN_COMMENT FALSE)
+    while(LINE GREATER 1)
+        math(EXPR LINE "${LINE} - 1")
+        set(AT "${FILE}|${LINE}")
+        set(TEXT "${LINE_${AT}}")
+        # A comment after a field is only about that one.
+        if("${TEXT}" MATCHES "[*]/[ \t]*$" AND NOT "${TEXT}" MATCHES "[^ \t].*/[*]")
+            set(IN_COMMENT TRUE)
+        endif()
+        if(IN_COMMENT OR "${TEXT}" MATCHES "^[ \t]*//")
+            if("${TEXT}" MATCHES "[A-Za-z]")
+                return()
+            elseif("${TEXT}" MATCHES "/[*]")
+                set(IN_COMMENT FALSE)
+            endif()
+        elseif(NOT DEFINED "IS_POINTER_AT_${AT}")
+            # A line without an end is the start of the same field. read_lines() has replaced
+            # each ; by a space.
+            string(REGEX REPLACE "(//.*|/[*].*[*]/[ \t]*)$" "" TEXT "${TEXT}")
+            if("${TEXT}" MATCHES "[{}: ][ \t]*$|^[ \t]*(#|$)")
+                break()
+            endif()
+        endif()
+    endwhile()
+    set(${OUT_VAR} FALSE PARENT_SCOPE)
+endfunction()
+
+# Reports the fields of public types that refer to something elsewhere, if no comment says
+# anything about them.
+macro(check_pointers)
+    set(FOUND_POINTERS)
+    foreach(ENTRY IN LISTS POINTERS)
+        string(REGEX MATCH "^([^|]*)[|]([0-9]+)[|]([^|]*)[|]([^|]*)[|](.*)$" IGNORED "${ENTRY}")
+        set(AT "${CMAKE_MATCH_1}|${CMAKE_MATCH_2}")
+        set(FIELD "${CMAKE_MATCH_3}")
+        set(TYPE "${CMAKE_MATCH_1}|${CMAKE_MATCH_5}")
+        find_reference(WHAT "${CMAKE_MATCH_4}")
+        if(NOT "${WHAT}" STREQUAL "" AND NOT "${NAME_${TYPE}}" MATCHES "^(__anon.*)?$")
+            set("IS_POINTER_AT_${AT}" TRUE)
+            list(APPEND FOUND_POINTERS "${AT}|${FIELD}|${WHAT}|${NAME_${TYPE}}")
+        endif()
+    endforeach()
+    foreach(ENTRY IN LISTS FOUND_POINTERS)
+        string(REGEX MATCH "^([^|]*)[|]([0-9]+)[|]([^|]*)[|]([^|]*)[|](.*)$" IGNORED "${ENTRY}")
+        set(FILE "${CMAKE_MATCH_1}")
+        set(LINE "${CMAKE_MATCH_2}")
+        set(FIELD "${CMAKE_MATCH_3}")
+        set(WHAT "${CMAKE_MATCH_4}")
+        set(NAME "${CMAKE_MATCH_5}")
+        classify(OWNER KIND "${FILE}")
+        find_policy(UNDOCUMENTED_POINTER ${OWNER} CLASS "${NAME}" "")
+        if("${LIMITED_LEVEL}" MATCHES "^(OFF)?$")
+            continue()
+        endif()
+        read_lines("${FILE}")
+        has_own_comment(HAS_COMMENT "${FILE}" "${LINE}")
+        if(HAS_COMMENT)
+            continue()
+        endif()
+        cmake_path(RELATIVE_PATH FILE BASE_DIRECTORY "${SOURCE_DIR}")
+        set(HOLD "Hold the value itself")
+        if(NOT C_HEADERS_${OWNER})
+            string(APPEND HOLD ", or a std::unique_ptr to it")
+        endif()
+        add_record(LIMITED UNDOCUMENTED_POINTER "${OWNER}:${NAME}::${FIELD}" "" "${FILE}:${LINE}"
+            "${NAME}::${FIELD} is ${WHAT}, and no comment says who owns what it refers to"
+            "whoever sets it has to know how long that has to last, and whoever reads it whether to keep it or free it."
+            "Say in a comment who owns it and how long it has to last, such as until the next call, or as long as the ${NAME}."
+            "${HOLD}, if it belongs to the ${NAME}."
+            "Move it to a private type, if no user has to see it.")
     endforeach()
 endmacro()
 
@@ -1853,7 +2084,7 @@ macro(functions)
     include("${DIR}/headers.cmake")
     set(FOUND "")
     foreach(LIST FAILED FUNCTIONS OPENED FIELDS WRITES VISIBLE CALLS TAKEN SWAPPABLE IGNORABLE
-            THROWN TYPES FLAGS PUBLIC_FUNCTIONS)
+            THROWN OWNED TYPES FLAGS PUBLIC_FUNCTIONS POINTERS)
         set(${LIST})
     endforeach()
     file(GLOB_RECURSE RESULTS "${FUNCTIONS_DIR}/*.cmake")
@@ -1862,7 +2093,7 @@ macro(functions)
         include("${RESULT}")
     endforeach()
     # Several files can have the same header.
-    foreach(LIST FUNCTIONS OPENED FIELDS CALLS TAKEN SWAPPABLE IGNORABLE THROWN)
+    foreach(LIST FUNCTIONS OPENED FIELDS CALLS TAKEN SWAPPABLE IGNORABLE THROWN OWNED)
         list(REMOVE_DUPLICATES ${LIST})
     endforeach()
     foreach(NUMBER RANGE 1 ${NARROW_COUNT})
@@ -1878,6 +2109,15 @@ macro(functions)
             list(APPEND FILES_OF_${OWNER} "${FILE}")
         endforeach()
         find_space_patterns()
+        set(HAS_POINTER_RULE FALSE)
+        if(DEFINED NARROW_FOR_UNDOCUMENTED_POINTER)
+            set(HAS_POINTER_RULE TRUE)
+        endif()
+        foreach(SUBSYSTEM IN LISTS SUBSYSTEMS)
+            if(NOT "${UNDOCUMENTED_POINTER_${SUBSYSTEM}_LEVEL}" MATCHES "^(OFF)?$")
+                set(HAS_POINTER_RULE TRUE)
+            endif()
+        endforeach()
         foreach(SUBSYSTEM IN LISTS SUBSYSTEMS)
             set(FILES ${FILES_${SUBSYSTEM}} ${FILES_OF_${SUBSYSTEM}})
             list(REMOVE_DUPLICATES FILES)
@@ -1923,6 +2163,8 @@ macro(functions)
     check_results()
     check_returned_errors()
     check_thrown()
+    check_owned()
+    check_pointers()
     check_fields()
     check_interfaces()
 

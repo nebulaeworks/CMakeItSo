@@ -88,7 +88,8 @@ set(_ARCH_VALUE_RULES UNDECLARED_DEPENDENCY PRIVATE_HEADER PARENT_INCLUDE UNOWNE
     MAX_ROUTING_COMPLEXITY COULD_BE_PRIVATE ONLY_USED_BY_ONE_CLASS BELONGS_ELSEWHERE
     EXPOSED_LIBRARY MAX_COPIED_LINES REPEATED_DEFINITION UNDOCUMENTED_API PUBLIC_NAMES
     PUBLIC_CONSTANT_NAMES FILE_NAMES SOURCE_PATHS PUBLIC_HEADER_PATHS PRIVATE_HEADER_PATHS
-    IGNORABLE_RESULT SWAPPABLE_PARAMETERS OWN_NAMESPACE ERROR_STYLE)
+    IGNORABLE_RESULT SWAPPABLE_PARAMETERS OWN_NAMESPACE ERROR_STYLE RAW_OWNERSHIP
+    UNDOCUMENTED_POINTER)
 # These need patterns, one of which has to fit. ERROR_STYLE has some for each of its parts.
 set(_ARCH_PATTERN_RULES PUBLIC_NAMES PUBLIC_CONSTANT_NAMES FILE_NAMES SOURCE_PATHS
     PUBLIC_HEADER_PATHS PRIVATE_HEADER_PATHS IGNORABLE_RESULT OWN_NAMESPACE ERROR_STYLE)
@@ -103,10 +104,10 @@ set(_ARCH_SCOPED_RULES ONLY_USED_BY MAY_USE)
 # of its methods.
 set(_ARCH_FUNCTION_RULES MAX_FUNCTION_LINES MAX_FUNCTION_COMPLEXITY MAX_FUNCTION_NESTING
     MAX_FUNCTION_PARAMETERS MAX_ROUTING_COMPLEXITY BOOLEAN_PARAMETER IGNORABLE_RESULT
-    SWAPPABLE_PARAMETERS)
+    SWAPPABLE_PARAMETERS RAW_OWNERSHIP)
 set(_ARCH_CLASS_RULES ${_ARCH_FUNCTION_RULES} MAX_CLASS_LINES MAX_CLASS_METHODS
     MAX_CLASS_FIELDS MAX_INHERITANCE_DEPTH PUBLIC_FIELDS SINGLE_IMPLEMENTATION FOREIGN_WRITE
-    MAX_FIELD_USERS)
+    MAX_FIELD_USERS UNDOCUMENTED_POINTER)
 # These are checked for the project as a whole, by the scripts next to this file. The
 # others are when configuring, or for each file.
 set(_ARCH_PROJECT_RULES NEW_DEPENDENCY NEW_SUBSYSTEM CALL_WITHOUT_HEADER LINKS_ALONE
@@ -114,7 +115,7 @@ set(_ARCH_PROJECT_RULES NEW_DEPENDENCY NEW_SUBSYSTEM CALL_WITHOUT_HEADER LINKS_A
     COULD_BE_PRIVATE ONLY_USED_BY_ONE_CLASS BELONGS_ELSEWHERE
     MAX_COPIED_LINES REPEATED_DEFINITION UNDOCUMENTED_API ${_ARCH_PATTERN_RULES})
 # Which tool each needs: objdump, ctags for headers, clang-tidy, clang-query with ctags
-# for fields, for calls and for results, and ctags for types and namespaces. Those about
+# for fields, calls, results and new, and ctags for types and namespaces. Those about
 # files need none, except for one that needs ctags. SWAPPABLE_PARAMETERS needs clang-tidy
 # and ctags, and ERROR_STYLE clang-query if it has THROWS.
 set(_ARCH_SYMBOL_RULES CALL_WITHOUT_HEADER WRITABLE_GLOBAL HIDDEN_STATE)
@@ -128,9 +129,10 @@ set(_ARCH_FIELD_RULES FOREIGN_WRITE MAX_FIELD_USERS)
 set(_ARCH_CALL_RULES MAX_ROUTING_COMPLEXITY COULD_BE_PRIVATE ONLY_USED_BY_ONE_CLASS
     BELONGS_ELSEWHERE)
 set(_ARCH_RESULT_RULES IGNORABLE_RESULT)
+set(_ARCH_OWNER_RULES RAW_OWNERSHIP)
 set(_ARCH_TYPE_RULES MAX_CLASS_LINES MAX_CLASS_METHODS MAX_CLASS_FIELDS
     MAX_INHERITANCE_DEPTH BOOLEAN_PARAMETER PUBLIC_FIELDS SINGLE_IMPLEMENTATION OWN_NAMESPACE
-    ERROR_STYLE)
+    ERROR_STYLE UNDOCUMENTED_POINTER)
 
 # What add_subsystem() stands for without any policies, written as after a rule's name.
 set(_ARCH_DEFAULT_UNDECLARED_DEPENDENCY FAIL)
@@ -166,6 +168,8 @@ set(_ARCH_DEFAULT_FOREIGN_WRITE OFF)
 set(_ARCH_DEFAULT_MAX_FIELD_USERS OFF)
 set(_ARCH_DEFAULT_EXPOSED_LIBRARY OFF)
 set(_ARCH_DEFAULT_SWAPPABLE_PARAMETERS OFF)
+set(_ARCH_DEFAULT_RAW_OWNERSHIP OFF)
+set(_ARCH_DEFAULT_UNDOCUMENTED_POINTER OFF)
 foreach(_ARCH_NAME ${_ARCH_CALL_RULES} MAX_COPIED_LINES REPEATED_DEFINITION UNDOCUMENTED_API
         ${_ARCH_PATTERN_RULES})
     set(_ARCH_DEFAULT_${_ARCH_NAME} OFF)
@@ -179,10 +183,11 @@ set(_ARCH_PRESET_recommended
     HIDDEN_STATE=WARN LINKS_ALONE=WARN NEW_DEPENDENCY=WARN NEW_SUBSYSTEM=WARN
     UNDOCUMENTED_API=WARN MAX_COPIED_LINES=10=WARN MAX_PUBLIC_FUNCTIONS=15=WARN=25=FAIL
     MAX_ROUTING_COMPLEXITY=50%=WARN COULD_BE_PRIVATE=WARN IGNORABLE_RESULT=WARN
-    OWN_NAMESPACE=WARN
+    OWN_NAMESPACE=WARN RAW_OWNERSHIP=WARN
     REPEATED_DEFINITION=INFO UNUSED_API=INFO API_GROWTH=INFO EXPOSED_LIBRARY=INFO
     BOOLEAN_PARAMETER=INFO SINGLE_IMPLEMENTATION=INFO FOREIGN_WRITE=INFO
-    ONLY_USED_BY_ONE_CLASS=INFO BELONGS_ELSEWHERE=INFO SWAPPABLE_PARAMETERS=INFO)
+    ONLY_USED_BY_ONE_CLASS=INFO BELONGS_ELSEWHERE=INFO SWAPPABLE_PARAMETERS=INFO
+    UNDOCUMENTED_POINTER=INFO)
 
 # What a policy with a value is made of, after its name. HARD_LEVEL and HARD_LIMIT are
 # the higher ones of two, and HELPERS is only for MAX_ROUTING_COMPLEXITY.
@@ -212,8 +217,9 @@ set(_ARCH_FUNCTIONS_std_time time clock timespec_get clock_gettime gettimeofday
 foreach(_ARCH_NAME RUNNER CHECKER SEPARATOR TOOLS NOTES
         SYMBOL_CHECKER VALUE_RULES USE_RULES GLOBAL_RULES SCOPED_RULES PROJECT_RULES
         SYMBOL_RULES API_RULES STD_GROUPS FUNCTION_CHECKER FUNCTION_RULES CLASS_RULES
-        CLANG_RULES FIELD_RULES CALL_RULES RESULT_RULES LEVEL_KEYS DEFAULT_HELPERS TYPE_RULES
-        PATTERNS_IGNORABLE_RESULT PATTERNS_OWN_NAMESPACE FILE_CHECKER FILE_RULES
+        CLANG_RULES FIELD_RULES CALL_RULES RESULT_RULES OWNER_RULES LEVEL_KEYS
+        DEFAULT_HELPERS TYPE_RULES PATTERNS_IGNORABLE_RESULT PATTERNS_OWN_NAMESPACE
+        FILE_CHECKER FILE_RULES
         PATTERN_RULES PRESETS PRESET_recommended PAGE_WRITER)
     set(_ARCH_${_ARCH_NAME} "${_ARCH_${_ARCH_NAME}}" CACHE INTERNAL "")
 endforeach()
@@ -604,6 +610,15 @@ endfunction()
 #                              included, unless the same function catches it. What derives
 #                              from a type that fits is fine. A throw; counts as the type
 #                              that was caught, and is fine after catch (...)
+#   RAW_OWNERSHIP              new and delete in C++, private code included. A new that goes
+#                              straight into a std::unique_ptr or std::shared_ptr is fine,
+#                              and so is placement new. For C, there is MAY_NOT_USE std_heap
+#   UNDOCUMENTED_POINTER       a field in a type in a public or shared header that refers to
+#                              something elsewhere, without a comment of its own: a pointer,
+#                              a reference, a std::string_view, a std::span or a
+#                              std::reference_wrapper. Fields right below each other can
+#                              share one. Static ones and pointers to functions are left
+#                              alone
 #   PUBLIC_FIELDS              a type in a public header with public fields
 #   FOREIGN_WRITE             a subsystem changes the fields of a type that belongs to
 #                              another, by assigning to them. In a variable of its own
@@ -673,11 +688,11 @@ endfunction()
 #
 # These can also be for one FUNCTION, or for one CLASS and all its methods:
 # MAX_FUNCTION_..., MAX_ROUTING_COMPLEXITY, BOOLEAN_PARAMETER, SWAPPABLE_PARAMETERS,
-# IGNORABLE_RESULT. And these for one CLASS, which can be a struct or union as well:
-# MAX_CLASS_..., MAX_INHERITANCE_DEPTH, PUBLIC_FIELDS, FOREIGN_WRITE, MAX_FIELD_USERS,
-# SINGLE_IMPLEMENTATION. The name can have some or all of its scope in front, as in
-# Decoder::read. Without that, it is for each one that is called so. A policy for something
-# that isn't there is reported.
+# IGNORABLE_RESULT, RAW_OWNERSHIP. And these for one CLASS, which can be a struct or union
+# as well: MAX_CLASS_..., MAX_INHERITANCE_DEPTH, PUBLIC_FIELDS, FOREIGN_WRITE,
+# MAX_FIELD_USERS, SINGLE_IMPLEMENTATION, UNDOCUMENTED_POINTER. The name can have some or
+# all of its scope in front, as in Decoder::read. Without that, it is for each one that is
+# called so. A policy for something that isn't there is reported.
 #
 # Where a rule has patterns, one of them has to fit. A * stands for anything, also a /,
 # and these for what they say:
@@ -711,8 +726,8 @@ endfunction()
 # Those about public functions and names, namespaces and types need Universal Ctags, and so
 # does REPEATED_DEFINITION. The limits for functions need clang-tidy, whatever the
 # compiler is, and SWAPPABLE_PARAMETERS needs both. FOREIGN_WRITE, MAX_FIELD_USERS,
-# IGNORABLE_RESULT, the THROWS of ERROR_STYLE and the rules about who calls a function also
-# need clang-query. If one isn't there, a warning says so.
+# IGNORABLE_RESULT, RAW_OWNERSHIP, the THROWS of ERROR_STYLE and the rules about who calls a
+# function also need clang-query. If one isn't there, a warning says so.
 function(arch_policy SCOPE)
     if(NOT PROJECT_IS_TOP_LEVEL)
         return()
@@ -902,10 +917,11 @@ endfunction()
 #   FAIL  WRITABLE_GLOBAL, MAX_PUBLIC_FUNCTIONS 25
 #   WARN  HIDDEN_STATE, LINKS_ALONE, NEW_DEPENDENCY, NEW_SUBSYSTEM, UNDOCUMENTED_API,
 #         MAX_COPIED_LINES 10, MAX_PUBLIC_FUNCTIONS 15, MAX_ROUTING_COMPLEXITY 50%,
-#         COULD_BE_PRIVATE, IGNORABLE_RESULT, OWN_NAMESPACE
+#         COULD_BE_PRIVATE, IGNORABLE_RESULT, OWN_NAMESPACE, RAW_OWNERSHIP
 #   INFO  REPEATED_DEFINITION, UNUSED_API, API_GROWTH, EXPOSED_LIBRARY,
 #         BOOLEAN_PARAMETER, SINGLE_IMPLEMENTATION, FOREIGN_WRITE,
-#         ONLY_USED_BY_ONE_CLASS, BELONGS_ELSEWHERE, SWAPPABLE_PARAMETERS
+#         ONLY_USED_BY_ONE_CLASS, BELONGS_ELSEWHERE, SWAPPABLE_PARAMETERS,
+#         UNDOCUMENTED_POINTER
 #
 # It is wider than GLOBAL, so any policy for the same rule replaces it, with BECAUSE if
 # it is looser. What depends on the project is left to it: its layers, who may use what,
@@ -2104,6 +2120,7 @@ function(_arch_find_clang CTAGS_VERSION)
     if("${VERSION}" STREQUAL "")
         _arch_report_tool(clang-tidy "Install it, or set CLANG_TIDY_EXECUTABLE to it."
             ${_ARCH_CLANG_RULES} ${_ARCH_FIELD_RULES} ${_ARCH_CALL_RULES} ${_ARCH_RESULT_RULES}
+            ${_ARCH_OWNER_RULES}
             SWAPPABLE_PARAMETERS ${THROW_RULES})
     endif()
 
@@ -2111,7 +2128,7 @@ function(_arch_find_clang CTAGS_VERSION)
     if(THROW_SETS)
         list(APPEND QUERIES THROWS)
     endif()
-    foreach(KIND FIELD CALL RESULT)
+    foreach(KIND FIELD CALL RESULT OWNER)
         foreach(RULE IN LISTS _ARCH_${KIND}_RULES)
             if(HAS_${RULE})
                 list(APPEND QUERIES ${KIND}S)
@@ -2126,7 +2143,8 @@ function(_arch_find_clang CTAGS_VERSION)
         mark_as_advanced(CLANG_QUERY_EXECUTABLE)
         if(NOT CLANG_QUERY_EXECUTABLE)
             _arch_report_tool(clang-query "Install it, or set CLANG_QUERY_EXECUTABLE to it."
-                ${_ARCH_FIELD_RULES} ${_ARCH_CALL_RULES} ${_ARCH_RESULT_RULES} ${THROW_RULES})
+                ${_ARCH_FIELD_RULES} ${_ARCH_CALL_RULES} ${_ARCH_RESULT_RULES}
+                ${_ARCH_OWNER_RULES} ${THROW_RULES})
         endif()
     endif()
     if(NOT CLANG_QUERY_EXECUTABLE OR "${CTAGS_VERSION}" STREQUAL "")
@@ -2775,7 +2793,7 @@ function(_arch_finish)
     if("${CTAGS_VERSION}" STREQUAL "")
         _arch_report_tool(ctags "Install Universal Ctags, or set CTAGS_EXECUTABLE to it."
             ${_ARCH_API_RULES} ${_ARCH_TYPE_RULES} ${_ARCH_FIELD_RULES} ${_ARCH_CALL_RULES}
-            ${_ARCH_RESULT_RULES} SWAPPABLE_PARAMETERS REPEATED_DEFINITION)
+            ${_ARCH_RESULT_RULES} ${_ARCH_OWNER_RULES} SWAPPABLE_PARAMETERS REPEATED_DEFINITION)
     endif()
     _arch_find_clang("${CTAGS_VERSION}")
     if(OBSTACLE)

@@ -1285,6 +1285,160 @@ check "an accepted error" pass "" \
 void one(int x) { if (x > 1) { throw int_error(); } throw other_error(); }'" \
     "one throws other_error," "!one throws int_error" "Architecture warnings: 1, notes: 0" LAST
 
+# ---- Who owns what -----------------------------------------------------------
+
+owns='#include <memory>
+#include <new>
+struct Base { virtual ~Base() = default; };
+struct Part : Base { Part() {} };'
+check "new and delete" pass "" \
+    "policy 'arch_policy(GLOBAL RAW_OWNERSHIP WARN)' && last panel/src/panel.cpp '$owns
+Part* bad_one() { return new Part; }
+int* bad_two(int n) { return new int[n]; }
+void bad_three(Part* p) { delete p; }
+void bad_four(int* p) { delete[] p; }
+int* bad_five() { return new (std::nothrow) int; }
+template <class T> T* bad_six() { return new T; }
+void bad_seven() { delete bad_six<int>(); }
+void bad_eight() { auto f = [] { return new int; }; auto g = [] { return new int; }; g(); f(); }
+int* made = [] { return new int; }();
+struct Holder { int* p = new int; };
+struct Owner {
+    Owner() : p(new int) {}
+    ~Owner() { delete p; }
+    int* p;
+};' && last panel/include/panel/panel.hpp 'inline int* in_header() { return new int; }'" \
+    "panel/src/panel.cpp:9: warning: bad_one makes something with new, so somebody has to remember to delete it [raw-ownership]" \
+    "1. Make it with std::make_unique, or std::make_shared if several own it, and pass that on." \
+    "raw-ownership | panel:bad_one | new |" "bad_two makes" \
+    "panel/src/panel.cpp:11: warning: bad_three deletes something itself, so" \
+    "1. Have a std::unique_ptr own it from where it is made" \
+    "bad_four deletes" "bad_five makes" "bad_six makes" "bad_seven deletes" "bad_eight makes" \
+    "panel.cpp:17: warning: panel/src/panel.cpp makes" "panel.cpp:18: warning: Holder makes" \
+    "panel.cpp:20: warning: Owner::Owner makes" "panel.cpp:21: warning: Owner::~Owner deletes" \
+    "panel.hpp:6: warning: in_header makes" "Architecture warnings: 13, notes: 0" LAST
+check "what a smart pointer owns" pass "" \
+    "policy 'arch_policy(GLOBAL RAW_OWNERSHIP WARN)' && last panel/src/panel.cpp '$owns
+struct Arena {};
+void* operator new(std::size_t, Arena&);
+std::unique_ptr<Part> one() { return std::unique_ptr<Part>(new Part); }
+std::unique_ptr<Base> two() { std::unique_ptr<Base> p{new Part}; p.reset(new Part); return p; }
+std::shared_ptr<Base> three() { std::shared_ptr<Base> p(new Part); p.reset(new Part); return p; }
+void four(std::unique_ptr<Part>* p) { p->reset(new Part); }
+auto five() { return std::unique_ptr<int, void (*)(int*)>(new int, nullptr); }
+int* six(void* place) { return new (place) int; }
+template <class T> void seven() { std::unique_ptr<T> a(new T); std::unique_ptr<T> b{new T}; a.reset(new T); }
+template <class T> struct Many { std::unique_ptr<T> p; Many() : p(new T) {} void again() { p.reset(new T); } };
+void eight() { seven<Part>(); Many<Part> many; many.again(); }
+struct Plain { void operator delete(void* p) { ::operator delete(p); } };'" "!raw-ownership"
+check "a class and a function that may own" pass "" \
+    "policy 'arch_policy(GLOBAL RAW_OWNERSHIP FAIL)
+arch_policy(CLASS Pool RAW_OWNERSHIP OFF BECAUSE \"it is what the others use\")
+arch_policy(FUNCTION handed_over RAW_OWNERSHIP WARN BECAUSE \"a library deletes it\")' &&
+     last panel/src/panel.cpp 'struct Pool {
+    Pool() : p(new int) {}
+    ~Pool() { delete p; }
+    int* p;
+    int* spare = new int;
+};
+int* handed_over() { return new int; }'" \
+    "warning: handed_over makes something with new" "!Pool" "!error:" "Architecture warnings: 1, notes: 0" LAST
+check "new that stops the build" build "" \
+    "policy 'arch_policy(GLOBAL RAW_OWNERSHIP FAIL)' && last panel/src/panel.cpp 'int* one() { return new int; }'" \
+    "panel.cpp:5: error: one makes something with new"
+check "an accepted delete" pass "" \
+    "policy 'arch_policy(GLOBAL RAW_OWNERSHIP WARN)' && mkdir -p conf &&
+     echo 'raw-ownership | panel:one | delete | a library made it' > conf/architecture_accepted.txt &&
+     last panel/src/panel.cpp 'int* one(int* p) { delete p; return new int; }'" \
+    "one makes something" "!one deletes" "Architecture warnings: 1, notes: 0" LAST
+check "C has no new" pass "" \
+    "policy 'arch_policy(GLOBAL RAW_OWNERSHIP WARN)' && last audio/src/audio.c '#include <stdlib.h>
+void audio_one(void) { int *new = malloc(4); int *delete = new; free(delete); }'" "!raw-ownership"
+check "no clang-query for new" pass "-DCLANG_QUERY_EXECUTABLE=" \
+    "policy 'arch_policy(GLOBAL RAW_OWNERSHIP WARN)'" "as clang-query wasn't found: RAW_OWNERSHIP [unchecked]" LAST
+
+pointers="arch_policy(GLOBAL UNDOCUMENTED_POINTER WARN)"
+check "pointers without a comment in C" pass "" \
+    "policy '$pointers' && last audio/include/kit/audio.h '/** A buffer. */
+struct audio_buffer {
+    int count;
+    /** Until audio_stop(). */
+    const char *fine_one;
+    char *fine_two;
+    int size; // how many
+    char *bad_one;
+    char *fine_three; /* the caller has it */
+    char *bad_two;
+
+    /*
+     * Both belong to the caller.
+     */
+    char *fine_four, *fine_five;
+    // ----
+    int gap;
+    // ----
+    char *bad_three;
+    char *bad_four[3];
+    void (*fine_six)(void *);
+    struct audio_buffer
+        *bad_five;
+};
+typedef char *audio_text;
+typedef struct { audio_text bad_six; int number; } audio_plain;' &&
+     last audio/src/audio.c 'struct audio_private { char *unseen; };'" \
+    "audio.h:17: warning: audio_buffer::bad_one is a pointer, and no comment says who owns what it refers to [undocumented-pointer]" \
+    "2. Hold the value itself, if it belongs to the audio_buffer." "undocumented-pointer | audio:audio_buffer::bad_one | |" \
+    "::bad_two is" "::bad_three is" "::bad_four is" "::bad_five is" "audio_plain::bad_six is a pointer" \
+    "!fine_" "!unseen" "Architecture warnings: 6, notes: 0" LAST
+check "pointers without a comment in C++" pass "" \
+    "policy '$pointers
+arch_policy(CLASS Handle UNDOCUMENTED_POINTER OFF BECAUSE \"it only refers to things\")' &&
+     last panel/include/panel/panel.hpp '#include <functional>
+#include <memory>
+#include <string_view>
+#include <vector>
+namespace panel {
+class Shown {
+public:
+    explicit Shown(int& number);
+    std::vector<int*> fine_one;
+    std::unique_ptr<int> fine_two;
+    std::function<int*(int)> fine_three;
+    static constexpr std::string_view fine_four = \"x\";
+    static int* fine_five;
+    int Shown::*fine_six;
+
+private:
+    int& bad_one;
+    std::string_view bad_two;
+    std::reference_wrapper<int> bad_three;
+    using Text = const std::string_view;
+    Text bad_four;
+    int* bad_five = nullptr;
+    int* fine_seven{nullptr}; // as long as this
+};
+struct Handle { int* fine_eight; };
+namespace detail { struct Hidden { int* fine_nine; }; }
+}'" \
+    "Shown::bad_one is a reference," "Shown::bad_two is a string_view," "Shown::bad_three is a reference_wrapper," \
+    "Shown::bad_four is a string_view," "Shown::bad_five is a pointer," \
+    "2. Hold the value itself, or a std::unique_ptr to it, if it belongs to the panel::Shown." \
+    "!fine_" "Architecture warnings: 5, notes: 0" LAST
+check "an accepted pointer" pass "" \
+    "policy '$pointers' && mkdir -p conf &&
+     echo 'undocumented-pointer | audio:audio_name::text |  | it is always a literal' > conf/architecture_accepted.txt &&
+     last audio/include/kit/audio.h 'struct audio_name { const char *text; };'" "!warning"
+check "no ctags for pointers" pass "-DCTAGS_EXECUTABLE=" \
+    "policy '$pointers'" "UNDOCUMENTED_POINTER" "[unchecked]" LAST
+check "the preset and ownership" pass "" \
+    "policy 'arch_preset(recommended)' && last panel/src/panel.cpp 'static int* one() { return new int; }
+int panel_two(); int panel_two() { return *one(); }' &&
+     last audio/include/kit/audio.h '// A name.
+struct audio_name {
+    const char *text;
+};'" \
+    "warning: one makes something with new" "Architecture warnings: 6, notes: 4" LAST
+
 # ---- Namespaces --------------------------------------------------------------
 
 own_space="arch_policy(GLOBAL OWN_NAMESPACE WARN)"

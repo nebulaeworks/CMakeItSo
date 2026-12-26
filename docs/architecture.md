@@ -183,6 +183,33 @@ Groups can also name files, outside headers and functions. `std_heap`, `std_io`,
 | `FOREIGN_WRITE`   | C/C++ |        | INFO   | ctags, clang-query | Changing the fields of another subsystem's type |
 | `MAX_FIELD_USERS` | C/C++ |        |        | ctags, clang-query | A type whose fields too many subsystems use     |
 
+### Ownership and lifetime
+
+| Rule                   | For   | Always | Preset | Needs              | What it finds                                              |
+|------------------------|-------|--------|--------|--------------------|------------------------------------------------------------|
+| `RAW_OWNERSHIP`        | C++   |        | WARN   | ctags, clang-query | `new` and `delete`, unless a smart pointer takes the `new` |
+| `UNDOCUMENTED_POINTER` | C/C++ |        | INFO   | ctags              | A field that refers to something else, without a comment   |
+
+`RAW_OWNERSHIP` is about private code too. Placement `new` is fine, and so is
+`std::unique_ptr<T>(new T)`. Turn it off for a class whose only job is to own something. For
+C, `MAY_NOT_USE std_heap` keeps a subsystem away from the heap:
+
+```cmake
+arch_policy(CLASS Pool RAW_OWNERSHIP OFF BECAUSE "it is what the others use instead of new")
+```
+
+`UNDOCUMENTED_POINTER` is for pointers, references, `std::string_view`, `std::span` and
+`std::reference_wrapper` in types in public and shared headers, private fields included.
+
+- The comment has to be on the same line, or right above. Such fields right below each other
+  can share one.
+- It should say who owns what the field refers to, and how long that has to last. The rule
+  can't tell whether it does.
+- Static fields, pointers to functions, and pointers inside containers are left alone. So are
+  types in a namespace called `detail`, `internal` or `impl`.
+
+Neither rule finds leaks or uses after the end. That is for the sanitizers in `check full`.
+
 ### Size of functions and types
 
 | Rule                      | For   | Always          | Preset   | Needs              | What it finds                               |
