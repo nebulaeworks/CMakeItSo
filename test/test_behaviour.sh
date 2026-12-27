@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Copies the behaviour fixture, breaks one thing in each copy, and checks what
-# `check quick` and `check full` say about it.
+# `check quick` and `check full` say about it. The cases about the
+# policy language only configure the copy, and check what behaviour.cmake says.
 #
 # usage: test/test_behaviour.sh [<part of a case's name>]
 #
@@ -339,5 +340,267 @@ full "findings and a test that fails" stuck \
     "[bugprone-macro-parentheses]" "kit_test (Failed)" "1 finding."
 full "a project without tests" pass \
     'replace CMakeLists.txt "add_test(NAME kit_test COMMAND kit_test)" ""' "No findings"
+
+# ---- The policy language -----------------------------------------------------
+
+# Declares behaviour policies in the project, without running any check.
+with_policies='replace CMakeLists.txt "add_static_analysis(" "include(behaviour)
+include(behaviour_policies.cmake)
+add_static_analysis(" && run_check() { :; }'
+policies() { printf '%s\n' "$@" > behaviour_policies.cmake; }
+# policy <name> <expected> <policies> <patterns...>
+policy() {
+    local name=$1 expected=$2 text=$3
+    shift 3
+    check "policy: $name" "$expected" "" "$with_policies && policies $text" "$@"
+}
+# rejected <name> <policies> <patterns...>
+rejected() {
+    local name=$1 text=$2
+    shift 2
+    policy "$name" configure "$text" "$@"
+}
+accepted() {
+    local name=$1 text=$2
+    shift 2
+    policy "$name" pass "$text" "$@"
+}
+
+accepted "everything there is" \
+    "'behaviour_preset(recommended)' \
+     'behaviour_policy(GLOBAL MAX_STACK_BYTES 512 WARN 1024 FAIL)' \
+     'behaviour_policy(GLOBAL MIN_COVERAGE 80 WARN 60 FAIL)' \
+     'behaviour_policy(GLOBAL LEAK WARN AT PUSH)' \
+     'behaviour_policy(GLOBAL RECURSION FAIL AT COMMIT BECAUSE \"r\" INSTEAD \"l\" FINAL)' \
+     'behaviour_policy(PATHS test/* LOSSY_CONVERSION OFF BECAUSE \"small\")' \
+     'behaviour_policy(GLOBAL CHECK bugprone-signed-bitwise OFF BECAUSE \"c\")'"
+rejected "an unknown rule" "'behaviour_policy(GLOBAL NO_BUGS FAIL)'" \
+    "behaviour_policy(GLOBAL NO_BUGS): there is no such rule. There are: MEMORY_ERROR"
+rejected "no rule" "'behaviour_policy(GLOBAL)'" "behaviour_policy(GLOBAL) needs a rule and a level"
+rejected "an unknown scope" "'behaviour_policy(FILE a.c LEAK FAIL)'" \
+    "behaviour_policy(FILE): the scope has to be GLOBAL, or GROUP, SUBSYSTEM or PATHS with a name"
+rejected "no level" "'behaviour_policy(GLOBAL LEAK)'" \
+    "behaviour_policy(GLOBAL LEAK) has to end in FAIL, WARN, INFO or OFF"
+rejected "an unknown level" "'behaviour_policy(GLOBAL LEAK ERROR)'" \
+    "behaviour_policy(GLOBAL LEAK) has to end in FAIL, WARN, INFO or OFF"
+rejected "an unknown step" "'behaviour_policy(GLOBAL LEAK WARN AT LUNCH)'" \
+    "behaviour_policy(GLOBAL LEAK): there is no step LUNCH. There are: BUILD, COMMIT and PUSH"
+rejected "no step" "'behaviour_policy(GLOBAL LEAK WARN AT)'" \
+    "behaviour_policy(GLOBAL LEAK): AT needs a value"
+rejected "no reason" "'behaviour_policy(GLOBAL LEAK OFF BECAUSE)'" \
+    "behaviour_policy(GLOBAL LEAK): BECAUSE needs a value"
+rejected "a missing number" "'behaviour_policy(GLOBAL MAX_STACK_BYTES FAIL)'" \
+    "behaviour_policy(GLOBAL MAX_STACK_BYTES) needs a number before FAIL"
+rejected "a number for a rule without one" "'behaviour_policy(GLOBAL LEAK 5 FAIL)'" \
+    "behaviour_policy(GLOBAL LEAK): unknown arguments: 5"
+rejected "a number with OFF" "'behaviour_policy(GLOBAL MAX_STACK_BYTES 512 OFF)'" \
+    "behaviour_policy(GLOBAL MAX_STACK_BYTES): OFF takes no number"
+rejected "a number for a check" "'behaviour_policy(GLOBAL CHECK some-check 5 WARN)'" \
+    "behaviour_policy(GLOBAL CHECK some-check): unknown arguments: 5"
+rejected "a check without a name" "'behaviour_policy(GLOBAL CHECK WARN)'" \
+    "behaviour_policy(GLOBAL CHECK): CHECK needs the name of a check and a level"
+rejected "a number too many" "'behaviour_policy(GLOBAL MAX_STACK_BYTES 1 2 3 FAIL)'" \
+    "needs one number, or two with a level each"
+rejected "a number that isn't one" "'behaviour_policy(GLOBAL MAX_STACK_BYTES 1k FAIL)'" \
+    "needs one number, or two with a level each"
+rejected "stack limits the wrong way round" \
+    "'behaviour_policy(GLOBAL MAX_STACK_BYTES 1024 WARN 512 FAIL)'" \
+    "behaviour_policy(GLOBAL MAX_STACK_BYTES): the number for FAIL has to be higher than the one for WARN"
+rejected "coverage limits the wrong way round" \
+    "'behaviour_policy(GLOBAL MIN_COVERAGE 60 WARN 80 FAIL)'" \
+    "behaviour_policy(GLOBAL MIN_COVERAGE): the number for FAIL has to be lower than the one for WARN"
+rejected "levels the wrong way round" \
+    "'behaviour_policy(GLOBAL MAX_STACK_BYTES 512 FAIL 1024 WARN)'" \
+    "needs one number, or two with a level each"
+rejected "more than all of the code covered" "'behaviour_policy(GLOBAL MIN_COVERAGE 101 FAIL)'" \
+    "behaviour_policy(GLOBAL MIN_COVERAGE): 101 isn't from 1 to 100"
+rejected "the same policy twice" \
+    "'behaviour_policy(GLOBAL LEAK WARN)' 'behaviour_policy(GLOBAL LEAK FAIL)'" \
+    "behaviour_policy(GLOBAL LEAK) has already been set"
+rejected "the same check twice" \
+    "'behaviour_policy(PATHS src/* CHECK some-check WARN)' \
+     'behaviour_policy(PATHS ./src/* CHECK some-check FAIL)'" \
+    "behaviour_policy(PATHS src/* CHECK some-check) has already been set"
+rejected "sanitized tests for a part" "'behaviour_policy(PATHS src/* SANITIZED_TESTS WARN)'" \
+    "SANITIZED_TESTS can only be GLOBAL"
+rejected "two patterns" "'behaviour_policy(PATHS src/* test/* LEAK FAIL)'" \
+    "PATHS takes one pattern"
+rejected "a star in the middle of a pattern" "'behaviour_policy(PATHS src/*.c LEAK FAIL)'" \
+    "a pattern can only have * at its end"
+rejected "a pattern outside the project" "'behaviour_policy(PATHS /usr/* LEAK FAIL)'" \
+    "a pattern is relative to the project"
+rejected "a directory as a pattern" "'behaviour_policy(PATHS src/ LEAK FAIL)'" \
+    "write src/* for what is in it"
+rejected "an unknown preset" "'behaviour_preset(strict)'" \
+    "behaviour_preset(strict): there is no such preset. There are: recommended"
+rejected "two presets" "'behaviour_preset(recommended)' 'behaviour_preset(recommended)'" \
+    "there already is behaviour_preset(recommended)"
+rejected "a preset with more" "'behaviour_preset(recommended WARN)'" \
+    "behaviour_preset(recommended): unknown arguments: WARN"
+
+rejected "looser than the preset" \
+    "'behaviour_preset(recommended)' 'behaviour_policy(GLOBAL LEAK INFO)'" \
+    "behaviour_policy(GLOBAL LEAK) is looser than behaviour_preset(recommended), so it needs BECAUSE"
+rejected "looser for some files" \
+    "'behaviour_policy(GLOBAL LEAK FAIL)' 'behaviour_policy(PATHS test/* LEAK WARN)'" \
+    "behaviour_policy(PATHS test/* LEAK) is looser than behaviour_policy(GLOBAL LEAK), so it needs BECAUSE"
+rejected "looser than a wider pattern" \
+    "'behaviour_policy(PATHS src/* LEAK FAIL)' 'behaviour_policy(PATHS src/s* LEAK WARN)'" \
+    "behaviour_policy(PATHS src/s* LEAK) is looser than behaviour_policy(PATHS src/* LEAK)"
+rejected "a larger stack" \
+    "'behaviour_policy(GLOBAL MAX_STACK_BYTES 512 FAIL)' \
+     'behaviour_policy(PATHS test/* MAX_STACK_BYTES 1024 FAIL)'" \
+    "is looser than behaviour_policy(GLOBAL MAX_STACK_BYTES), so it needs BECAUSE"
+rejected "less coverage" \
+    "'behaviour_policy(GLOBAL MIN_COVERAGE 80 FAIL)' \
+     'behaviour_policy(PATHS src/* MIN_COVERAGE 60 FAIL)'" \
+    "is looser than behaviour_policy(GLOBAL MIN_COVERAGE), so it needs BECAUSE"
+rejected "a check that is looser than a wider one" \
+    "'behaviour_policy(GLOBAL CHECK some-check FAIL)' \
+     'behaviour_policy(PATHS test/* CHECK some-check OFF)'" \
+    "behaviour_policy(PATHS test/* CHECK some-check) is looser than behaviour_policy(GLOBAL CHECK some-check)"
+rejected "looser than what is final" \
+    "'behaviour_policy(GLOBAL LEAK FAIL FINAL)' \
+     'behaviour_policy(PATHS test/* LEAK WARN BECAUSE \"t\")'" \
+    "behaviour_policy(PATHS test/* LEAK) is looser than what applies there, which is FINAL with behaviour_policy(GLOBAL LEAK)"
+rejected "looser than what a FINAL pattern was tightened to" \
+    "'behaviour_policy(PATHS s* MAX_STACK_BYTES 1024 FAIL FINAL)' \
+     'behaviour_policy(PATHS src/* MAX_STACK_BYTES 256 FAIL)' \
+     'behaviour_policy(PATHS src/s* MAX_STACK_BYTES 512 FAIL BECAUSE \"b\")'" \
+    "behaviour_policy(PATHS src/s* MAX_STACK_BYTES) is looser than what applies there, which is FINAL with behaviour_policy(PATHS s* MAX_STACK_BYTES)"
+accepted "stricter needs no reason" \
+    "'behaviour_preset(recommended)' \
+     'behaviour_policy(GLOBAL LEAK FAIL)' \
+     'behaviour_policy(GLOBAL UNSAFE_CALL WARN)' \
+     'behaviour_policy(PATHS src/* MIN_COVERAGE 80 FAIL)' \
+     'behaviour_policy(PATHS src/s* MIN_COVERAGE 90 WARN 80 FAIL)' \
+     'behaviour_policy(GLOBAL MAX_STACK_BYTES 1024 FAIL)' \
+     'behaviour_policy(PATHS src/* MAX_STACK_BYTES 512 WARN 1024 FAIL)'"
+
+# Two subsystems, of which wire is in two groups.
+subsystems='mkdir -p wire/src wire/include audio/src &&
+    echo "int wire_id(void);" > wire/include/wire.h &&
+    printf "%s\n" "#include \"wire.h\"" "int wire_id(void) { return 1; }" > wire/src/wire.c &&
+    printf "%s\n" "int audio_id(void);" "int audio_id(void) { return 2; }" > audio/src/audio.c &&
+    replace CMakeLists.txt "include(sanitizers)" "include(sanitizers)
+include(architecture)
+add_subsystem(wire PURPOSE \"w\" SOURCES wire/src/wire.c PUBLIC_HEADERS wire/include/wire.h)
+add_subsystem(audio PURPOSE \"a\" SOURCES audio/src/audio.c)
+arch_group(portable SUBSYSTEMS wire)
+arch_group(sound SUBSYSTEMS wire audio)
+arch_group(vendor HEADERS stm32*.h)"'
+# with_subsystems <name> <expected> <policies> <patterns...>
+with_subsystems() {
+    local name=$1 expected=$2 text=$3
+    shift 3
+    check "policy: $name" "$expected" "" "$subsystems && $with_policies && policies $text" "$@"
+}
+with_subsystems "an unknown group" configure "'behaviour_policy(GROUP silent LEAK FAIL)'" \
+    "behaviour_policy(GROUP silent LEAK): there is no group called silent"
+with_subsystems "a group without subsystems" configure "'behaviour_policy(GROUP vendor LEAK FAIL)'" \
+    "behaviour_policy(GROUP vendor LEAK): arch_group(vendor) has no subsystems"
+with_subsystems "an unknown subsystem" configure "'behaviour_policy(SUBSYSTEM video LEAK FAIL)'" \
+    "behaviour_policy(SUBSYSTEM video LEAK): there is no subsystem called video"
+with_subsystems "looser than a group" configure \
+    "'behaviour_policy(GROUP sound LEAK FAIL)' 'behaviour_policy(SUBSYSTEM audio LEAK WARN)'" \
+    "behaviour_policy(SUBSYSTEM audio LEAK) is looser than behaviour_policy(GROUP sound LEAK), so it needs BECAUSE"
+with_subsystems "a pattern that is looser in a subsystem" configure \
+    "'behaviour_policy(SUBSYSTEM wire LEAK FAIL)' 'behaviour_policy(PATHS w* LEAK WARN)'" \
+    "behaviour_policy(PATHS w* LEAK) is looser than behaviour_policy(SUBSYSTEM wire LEAK), so it needs BECAUSE"
+with_subsystems "final in one of two groups that agree" configure \
+    "'behaviour_policy(GROUP portable LEAK FAIL FINAL)' 'behaviour_policy(GROUP sound LEAK FAIL)' \
+     'behaviour_policy(SUBSYSTEM wire LEAK WARN BECAUSE \"w\")'" \
+    "behaviour_policy(SUBSYSTEM wire LEAK) is looser than what applies to wire, which is FINAL with behaviour_policy(GROUP portable LEAK)"
+with_subsystems "a pattern that is stricter than its subsystem" pass \
+    "'behaviour_preset(recommended)' \
+     'behaviour_policy(SUBSYSTEM wire LEAK OFF BECAUSE \"pools\")' \
+     'behaviour_policy(PATHS wire/src/* LEAK INFO)'"
+
+with_subsystems "looser than what a FINAL policy was tightened to" configure \
+    "'behaviour_policy(GLOBAL LEAK WARN FINAL)' 'behaviour_policy(GROUP portable LEAK FAIL)' \
+     'behaviour_policy(SUBSYSTEM wire LEAK WARN BECAUSE \"w\")'" \
+    "behaviour_policy(SUBSYSTEM wire LEAK) is looser than what applies to wire, which is FINAL with behaviour_policy(GLOBAL LEAK)"
+with_subsystems "a looser group beside a FINAL one" pass \
+    "'behaviour_policy(GROUP portable LEAK FAIL FINAL)' \
+     'behaviour_policy(GROUP sound LEAK WARN BECAUSE \"the other one holds\")'"
+
+# Prints the level of each rule, check and path after it.
+print_levels() {
+    cat >> CMakeLists.txt <<'EOF'
+function(print_levels)
+    foreach(QUERY IN LISTS ARGN)
+        string(REGEX MATCH "^([^ ]+) ([^ ]+) (.+)$" IGNORED "${QUERY}")
+        set(RULE "${CMAKE_MATCH_1}")
+        set(CHECK "${CMAKE_MATCH_2}")
+        set(PATH "${CMAKE_MATCH_3}")
+        string(REPLACE "-none-" "" RULE "${RULE}")
+        string(REGEX REPLACE "^-$" "" CHECK "${CHECK}")
+        _behaviour_find_level(IS "${RULE}" "${CHECK}" "${PATH}")
+        message(STATUS "${QUERY} is ${IS_LEVEL} ${IS_LIMIT} ${IS_HARD_LEVEL} ${IS_HARD_LIMIT} <${IS_WHY}> <${IS_INSTEAD}> ${IS_AT}.")
+    endforeach()
+endfunction()
+print_levels(
+    "LEAK - src/scale.c"
+    "LEAK - wire/src/wire.c"
+    "LEAK - wire/src/unlisted.h"
+    "LEAK - ${CMAKE_SOURCE_DIR}/wire/include/wire.h"
+    "MAX_STACK_BYTES - wire/src/wire.c"
+    "MAX_STACK_BYTES - audio/src/audio.c"
+    "MAX_STACK_BYTES - src/scale.c"
+    "UNSAFE_CALL - wire/src/wire.c"
+    "UNSAFE_CALL - audio/src/audio.c"
+    "LOSSY_CONVERSION - test/kit_test.cpp"
+    "LOSSY_CONVERSION - test/slow_test.cpp"
+    "LOSSY_CONVERSION - src/scale.c"
+    "SUSPICIOUS_CODE some-check src/scale.c"
+    "SUSPICIOUS_CODE some-check wire/src/wire.c"
+    "SUSPICIOUS_CODE some-check audio/src/audio.c"
+    "SUSPICIOUS_CODE other-check audio/src/audio.c"
+    "-none- style-check src/scale.c"
+    "-none- style-check wire/src/wire.c"
+    "SANITIZED_TESTS - src/scale.c")
+EOF
+}
+levels="'behaviour_preset(recommended)' \
+    'behaviour_policy(GLOBAL LEAK FAIL)' \
+    'behaviour_policy(SUBSYSTEM wire LEAK WARN BECAUSE \"pools\")' \
+    'behaviour_policy(GROUP sound MAX_STACK_BYTES 4096 FAIL)' \
+    'behaviour_policy(GROUP portable MAX_STACK_BYTES 512 WARN 1024 FAIL BECAUSE \"small\" INSTEAD \"pass it in\")' \
+    'behaviour_policy(SUBSYSTEM wire UNSAFE_CALL WARN AT PUSH)' \
+    'behaviour_policy(PATHS test/* LOSSY_CONVERSION OFF BECAUSE \"tiny\")' \
+    'behaviour_policy(PATHS test/slow* LOSSY_CONVERSION INFO BECAUSE \"long\")' \
+    'behaviour_policy(GLOBAL CHECK some-check OFF BECAUSE \"noise\")' \
+    'behaviour_policy(SUBSYSTEM wire SUSPICIOUS_CODE FAIL)' \
+    'behaviour_policy(SUBSYSTEM audio SUSPICIOUS_CODE FAIL)' \
+    'behaviour_policy(SUBSYSTEM audio CHECK some-check INFO BECAUSE \"known\")' \
+    'behaviour_policy(SUBSYSTEM wire CHECK style-check WARN)'"
+check "policy: the levels at paths" pass "" "$subsystems && $with_policies && print_levels && policies $levels" \
+    "LEAK - src/scale.c is FAIL <> <> ." \
+    "LEAK - wire/src/wire.c is WARN <pools> <> ." \
+    "LEAK - wire/src/unlisted.h is WARN <pools>" \
+    "wire/include/wire.h is WARN <pools>" \
+    "MAX_STACK_BYTES - wire/src/wire.c is WARN 512 FAIL 1024 <small> <pass it in> ." \
+    "MAX_STACK_BYTES - audio/src/audio.c is FAIL 4096 <> <> ." \
+    "MAX_STACK_BYTES - src/scale.c is OFF <> <> ." \
+    "UNSAFE_CALL - wire/src/wire.c is WARN <> <> PUSH." \
+    "UNSAFE_CALL - audio/src/audio.c is OFF <> <> ." \
+    "LOSSY_CONVERSION - test/kit_test.cpp is OFF <tiny>" \
+    "LOSSY_CONVERSION - test/slow_test.cpp is INFO <long>" \
+    "LOSSY_CONVERSION - src/scale.c is WARN <> <> ." \
+    "SUSPICIOUS_CODE some-check src/scale.c is OFF <noise>" \
+    "SUSPICIOUS_CODE some-check wire/src/wire.c is FAIL <> <> ." \
+    "SUSPICIOUS_CODE some-check audio/src/audio.c is INFO <known>" \
+    "SUSPICIOUS_CODE other-check audio/src/audio.c is FAIL" \
+    "-none- style-check src/scale.c is OFF <> <> ." \
+    "-none- style-check wire/src/wire.c is WARN <> <> ." \
+    "SANITIZED_TESTS - src/scale.c is FAIL <> <> ."
+
+# A project that is part of another one has no say there.
+part='mkdir part && printf "%s\n" "project(part LANGUAGES C)" "include(behaviour)" \
+    "behaviour_preset(none)" "behaviour_policy(GLOBAL NO_BUGS FAIL)" > part/CMakeLists.txt &&
+    echo "add_subdirectory(part)" >> CMakeLists.txt && run_check() { :; }'
+check "policy: a project inside another one" pass "" "$part"
+check "policy: turned off" pass "-DBEHAVIOUR_ENFORCE=OFF" \
+    "$with_policies && policies 'behaviour_preset(recommended)' 'behaviour_policy(GLOBAL LEAK OFF)'"
 
 finish
