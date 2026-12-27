@@ -29,8 +29,8 @@ usage: check [quick|full] [--all] [-B <build directory>]
 
 Uses every core, or as many as the environment variable CMAKEITSO_JOBS says.
 
-Exits with 0 if there is nothing to report, 1 if there are findings, and 2 if
-the check itself could not finish.
+Exits with 0 if there are no findings, 1 if there are, and 2 if the check itself
+could not finish. Notes, which behaviour policies can ask for, aren't findings.
 EOF
 }
 
@@ -471,10 +471,18 @@ STATIC_ANALYSIS_QUIET=1 cmake --build "$build" --target "check-$kind" \
 status=$?
 
 findings=0
+notes=0
 left_out=0
 open=0
 if [ -f "$summary" ]; then
     read -r findings left_out reviewed <"$summary"
+    # With behaviour policies, the number of notes can come after that of findings.
+    case $findings in
+    */*)
+        notes=${findings#*/}
+        findings=${findings%/*}
+        ;;
+    esac
     list_reasons "$reviewed"
     tail -n +2 "$summary" >"$results/$kind-shown.txt"
     errors=$findings
@@ -505,6 +513,11 @@ Fix findings in the code. If one is wrong, add it to $reviewed with the reason:
 EOF
 elif [ $status -eq 0 ]; then
     echo "No findings"
+fi
+if [ "$notes" -gt 0 ]; then
+    plural=s
+    [ "$notes" -eq 1 ] && plural=
+    echo "$notes note$plural, listed in ${report#"$PWD"/}"
 fi
 if [ "$left_out" -gt 0 ]; then
     echo "Not shown: $left_out warnings about dependencies' code, listed in ${report#"$PWD"/}"
