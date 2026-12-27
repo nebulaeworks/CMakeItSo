@@ -15,9 +15,12 @@
 #   SOURCE_DIR, BUILD_DIR, DIR, GENERATOR, WARNINGS_AS_ERRORS
 #   ACCEPTED_NAME, ACCEPTED_FILE   the accepted warnings
 #   SUBSYSTEMS
+#   OUTSIDE                        the project's own targets outside subsystems
+#   OWNERS                         both
 #   PLACE_<subsystem>, FILES_<subsystem>, USES_<subsystem>
 #   PUBLIC_COUNT_<subsystem>, USED_BY_COUNT_<subsystem>
-#   OTHER_LIBRARIES                the project's own that aren't subsystems
+#   OTHER_LIBRARIES                those in OUTSIDE that are libraries, if there
+#                                  are subsystems
 #   <rule>_<subsystem>_{LEVEL,LIMIT,HARD_LEVEL,HARD_LIMIT,HELPERS,WHY,INSTEAD}  those about
 #   the whole project and those that are only for architectureSymbols.cmake or
 #   architectureFiles.cmake, which describe them
@@ -31,6 +34,8 @@
 #   coverage lines=93.1 branches=81.0 tools=gcovr-8.4
 #   known rule=max-dependencies subject=card value=4
 #
+# A line "measured" is for a project without subsystems that has nothing else to say.
+#
 # The known ones are warnings that aren't shown, as they are older than the
 # history. A line that is just "start" says that --start made the note, so its
 # numbers are for the files on disk at the time.
@@ -43,7 +48,7 @@ endif()
 set(_ARCH_TOOLS cmakeitso-1)
 set(_ARCH_NOTES refs/notes/metrics)
 # The lines of a note that measuring a commit again replaces.
-set(_ARCH_MEASURED "^(subsystem|api|size|known)")
+set(_ARCH_MEASURED "^(subsystem|api|size|known|measured)")
 
 # ---- Accepted and known warnings ---------------------------------------------
 #
@@ -470,6 +475,10 @@ function(_arch_measure_files OUT_VAR)
         _arch_encode(VALUE "${CMAKE_MATCH_3}")
         string(APPEND TEXT "known rule=${RULE} subject=${SUBJECT} value=${VALUE}\n")
     endforeach()
+    if("${TEXT}" STREQUAL "")
+        # Git takes an empty note away, and then this wouldn't count as measured.
+        set(TEXT "measured tools=${_ARCH_TOOLS}\n")
+    endif()
     set(${OUT_VAR} "${TEXT}" PARENT_SCOPE)
 endfunction()
 
@@ -606,14 +615,24 @@ function(_arch_measure_commit OUT_VAR COMMIT)
     endif()
 endfunction()
 
-# Sets OUT_VAR to whether COMMIT has subsystems at all.
-function(_arch_has_subsystems OUT_VAR COMMIT)
+# Sets OUT_VAR to whether COMMIT has anything to check: subsystems, or this module
+# with a policy or preset. A file of policies that nothing includes doesn't count.
+function(_arch_has_policies OUT_VAR COMMIT)
+    set(${OUT_VAR} TRUE PARENT_SCOPE)
     _arch_git(FOUND grep --quiet -E "^[[:space:]]*add_subsystem[[:space:]]*[(]" ${COMMIT}
         -- *CMakeLists.txt *.cmake)
-    set(${OUT_VAR} TRUE PARENT_SCOPE)
-    if(FOUND_FAILED)
-        set(${OUT_VAR} FALSE PARENT_SCOPE)
+    if(NOT FOUND_FAILED)
+        return()
     endif()
+    set(${OUT_VAR} FALSE PARENT_SCOPE)
+    foreach(PATTERN "include[[:space:]]*[(]([^)]*/)?architecture([.]cmake)?\"?[[:space:]]*[)]"
+                    "^[[:space:]]*arch_(preset|policy)[[:space:]]*[(]")
+        _arch_git(FOUND grep --quiet -E "${PATTERN}" ${COMMIT} -- *CMakeLists.txt *.cmake)
+        if(FOUND_FAILED)
+            return()
+        endif()
+    endforeach()
+    set(${OUT_VAR} TRUE PARENT_SCOPE)
 endfunction()
 
 # Measures the last commit, for a project that has no history to compare with, and
@@ -626,9 +645,9 @@ macro(_arch_start_history)
     if("${BOUNDARY}" MATCHES "(^|\n)-([0-9a-f]+)")
         set(EARLIER ${CMAKE_MATCH_2})
     endif()
-    _arch_has_subsystems(HAS_SUBSYSTEMS ${EARLIER})
-    if(NOT HAS_SUBSYSTEMS)
-        set(PROBLEM "no earlier commit has subsystems")
+    _arch_has_policies(HAS_POLICIES ${EARLIER})
+    if(NOT HAS_POLICIES)
+        set(PROBLEM "no earlier commit has subsystems or architecture policies")
     else()
         _arch_git(EARLIER_NAME log -1 "--format=%h (%s)" ${EARLIER})
         message(NOTICE "There is no history yet, so this builds ${EARLIER_NAME} once to compare with it...")
@@ -921,7 +940,7 @@ function(_arch_leave_out_old TEXT_VAR FILE)
         return()
     endif()
     set(WHAT "")
-    set(ABOUT ${SUBSYSTEMS})
+    set(ABOUT ${OWNERS})
     if("${NAME}" STREQUAL "symbols.txt")
         set(WHAT "who uses what")
     elseif("${NAME}" STREQUAL "functions.txt")
@@ -1253,7 +1272,7 @@ macro(check)
     endif()
     if(OTHER_LIBRARIES)
         list(JOIN OTHER_LIBRARIES ", " TEXT)
-        string(APPEND TOTALS "\nNot checked, as these libraries aren't subsystems: ${TEXT}")
+        string(APPEND TOTALS "\nBoundaries aren't checked for these libraries, as they aren't subsystems: ${TEXT}")
     endif()
     list(LENGTH OUTDATED UNCHECKED_COUNT)
     if(IS_INCOMPLETE AND NOT EXISTS "${DIR}/findings/symbols.txt")
@@ -1412,8 +1431,8 @@ macro(_arch_fill COUNT)
         string(REPLACE " " ";" LINE "${LINE}")
         list(GET LINE 0 COMMIT)
         list(GET LINE 1 TREE)
-        _arch_has_subsystems(HAS_SUBSYSTEMS ${COMMIT})
-        if(DEFINED NOTED_${TREE} OR NOT HAS_SUBSYSTEMS)
+        _arch_has_policies(HAS_POLICIES ${COMMIT})
+        if(DEFINED NOTED_${TREE} OR NOT HAS_POLICIES)
             continue()
         endif()
         _arch_git(COMMIT_NAME log -1 "--format=%h (%s)" ${COMMIT})

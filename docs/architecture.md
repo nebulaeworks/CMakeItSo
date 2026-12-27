@@ -4,12 +4,36 @@
 they keep to. The build checks that. Each finding says what is wrong, why it matters and
 what to do instead, for a person or an agent that has just changed the code.
 
+The rules that are about the code itself, such as how long a function is, hold for all of
+the project's own code. Subsystems add the rules about the boundaries between parts.
+
 This page says how to start, and lists the rules. The comments in `architecture.cmake`
 have the details of each function and rule.
 
 ## Getting started
 
 The project has to be in a Git repository. These examples take CMakeItSo to be in `cmake/`.
+
+### Without subsystems
+
+A project doesn't have to be split into parts to start. This checks every library and
+program that it builds, tests among them:
+
+```cmake
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+include(architecture)
+arch_preset(recommended)
+
+# ... add_library(), add_executable() ...
+
+include(gitHooks)
+add_git_hooks()
+```
+
+Policies for `GLOBAL`, a `FUNCTION` or a `CLASS` work as well. With neither a policy nor a
+preset nor a subsystem, nothing is checked.
+
+### With subsystems
 
 1. Declare the subsystems. Each is a library target of its own:
 
@@ -54,7 +78,7 @@ The project has to be in a Git repository. These examples take CMakeItSo to be i
 
 ### In a project that has a lot to fix at first
 
-Run `cmake/check architecture --start` once, before the first commit with subsystems. It
+Run `cmake/check architecture --start` once, before the first commit with these checks. It
 leaves these for later:
 
 - all warnings that there are
@@ -127,6 +151,30 @@ exceptions:
   the rule compares with earlier commits.
 
 A rule with nothing under "Always" and "Preset" is off until a policy turns it on.
+
+### What holds outside subsystems
+
+These rules are about the code itself, so they hold for all of the project's own code,
+also tests and programs that aren't part of any subsystem:
+
+`BOOLEAN_PARAMETER`, `COULD_BE_PRIVATE`, `ERROR_STYLE`, `FILE_NAMES`, `HIDDEN_STATE`,
+`MAX_CLASS_FIELDS`, `MAX_CLASS_LINES`, `MAX_CLASS_METHODS`, `MAX_COPIED_LINES`,
+`MAX_FUNCTION_COMPLEXITY`, `MAX_FUNCTION_LINES`, `MAX_FUNCTION_NESTING`,
+`MAX_FUNCTION_PARAMETERS`, `MAX_INHERITANCE_DEPTH`, `MAX_ROUTING_COMPLEXITY`,
+`ONLY_USED_BY_ONE_CLASS`, `PARENT_INCLUDE`, `RAW_OWNERSHIP`, `REPEATED_DEFINITION`,
+`SINGLE_IMPLEMENTATION`, `SOURCE_PATHS`, `SWAPPABLE_PARAMETERS`, `UNDOCUMENTED_POINTER`,
+`WRITABLE_GLOBAL`
+
+The other rules need a boundary, so they only say something about subsystems. A policy for
+a `SUBSYSTEM` or a `GROUP` replaces the `GLOBAL` one there, and changes nothing outside.
+
+A target's own files are its sources, and the headers next to them or in the include
+directories that it names itself. What is in a submodule, the build directory or a
+directory that is added as `SYSTEM` is someone else's. There, `{subsystem}` in a pattern
+stands for the target's name. What a macro from outside the project writes, such as the
+one that starts a test case, isn't counted as the project's. A
+function that such a macro names goes by the line that it is written on, such as
+`TEST(Sum,Adds)`.
 
 ### Boundaries
 
@@ -331,7 +379,8 @@ and what each subsystem is for, uses and offers. GitHub and GitLab draw the diag
 ## The history
 
 Each commit that the hooks have checked gets the metrics of its subsystems, so that later
-ones can be compared with it. `cmake/check history` prints them. They are in Git notes, which
+ones can be compared with it. `cmake/check history` prints them. Without subsystems, only
+what is needed to tell new warnings from old is kept. They are in Git notes, which
 has consequences:
 
 - `git log` and most websites don't show them.
@@ -340,9 +389,12 @@ has consequences:
 
 ## What it can't see
 
-- It checks files that are compiled as part of a subsystem. Other targets, such as programs
-  and tests, may use anything. `check architecture` names the project's libraries that aren't
-  subsystems.
+- Boundaries are only between subsystems. Other targets, such as programs and tests, may use
+  anything. `check architecture` names the project's libraries that aren't subsystems.
+- Code from elsewhere that is copied into the project, and compiled by one of its targets,
+  looks like the project's own.
+- The headers of a header-only library outside subsystems are only checked if the library
+  lists them, with `target_sources()`. An include directory alone could be anyone's.
 - A header outside of the directories of all subsystems counts as someone else's. If it
   comes in through an include directory, nothing checks who uses it.
 - Which functions are used comes from the objects, so what the optimizer has removed, or a

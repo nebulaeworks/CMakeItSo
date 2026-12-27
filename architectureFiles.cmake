@@ -14,12 +14,13 @@ include("${CMAKE_CURRENT_LIST_DIR}/architectureSymbols.cmake")
 
 # ---- Which files -------------------------------------------------------------
 
-# Sets FILES to the files of all the subsystems, OWNER_<path> to whose each is, and
-# KIND_<path> to public, shared, private or source. Headers that no subsystem lists are
-# private to the one that they are next to. What the build makes is left out.
+# Sets FILES to the files of all the subsystems and targets outside them, OWNER_<path>
+# to whose each is, and KIND_<path> to public, shared, private or source. Headers that
+# no subsystem lists are private to the one that they are next to. What the build makes
+# is left out.
 macro(find_files)
     set(FILES)
-    foreach(SUBSYSTEM IN LISTS SUBSYSTEMS)
+    foreach(SUBSYSTEM IN LISTS OWNERS)
         list(APPEND FILES ${FILES_${SUBSYSTEM}})
     endforeach()
     _arch_git(HEADERS -c core.quotePath=off ls-files --cached --others --exclude-standard
@@ -34,7 +35,7 @@ macro(find_files)
     foreach(FILE IN LISTS ALL_FILES)
         classify(OWNER KIND "${FILE}")
         cmake_path(IS_PREFIX BUILD_DIR "${FILE}" IN_BUILD)
-        if(OWNER IN_LIST SUBSYSTEMS AND NOT IN_BUILD AND EXISTS "${FILE}")
+        if(OWNER IN_LIST OWNERS AND NOT IN_BUILD AND EXISTS "${FILE}")
             list(APPEND FILES "${FILE}")
             set("OWNER_${FILE}" "${OWNER}")
             set("KIND_${FILE}" "${KIND}")

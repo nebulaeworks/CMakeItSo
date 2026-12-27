@@ -91,6 +91,74 @@ add_dependency() {
 }
 max_dependencies() { replace architecture_policies.cmake "$1 WARN" "$2 WARN"; }
 
+# ---- Projects without subsystems ---------------------------------------------
+
+# A project with a library and a program, and the hooks, before its first commit.
+plain_project() {
+    project
+    rm -r app audio card panel rates vendor wire
+    mkdir -p include/plain src tool
+    printf '%s\n' '#pragma once' 'int plain_twice(int x);' > include/plain/plain.h
+    printf '%s\n' '#include "plain/plain.h"' 'int plain_twice(int x) { return 2 * x; }' > src/plain.c
+    printf '%s\n' '#include "plain/plain.h"' 'int main(void) { return plain_twice(0); }' > tool/main.c
+    printf '%s\n' 'cmake_minimum_required(VERSION 3.24)' 'project(plain LANGUAGES C CXX)' \
+        'list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")' \
+        'include(architecture)' 'include(gitHooks)' \
+        'include(${CMAKE_CURRENT_SOURCE_DIR}/architecture_policies.cmake)' \
+        'add_library(plain src/plain.c)' 'target_include_directories(plain PUBLIC include)' \
+        'add_executable(tool tool/main.c)' 'target_link_libraries(tool PRIVATE plain)' \
+        'add_git_hooks()' > CMakeLists.txt
+    echo 'arch_preset(recommended)' > architecture_policies.cmake
+}
+# Adds a function of <lines> lines to the program.
+grow() {
+    printf '%s\n' 'int helper(int x);' 'int helper(int x) {'
+    for ((i = 0; i < $1 - 2; i++)); do echo "    x += $i;"; done
+    printf '%s\n' '    return x;' '}'
+} >> tool/main.c
+
+scenario_hooks_without_subsystems() {
+    plain_project
+    ok configure
+    ok commit first
+    ok git push origin main
+    notes | grep -q '^measured tools=' || fail "the note isn't right: $(notes)"
+    ok cmake/check history
+    cp tool/main.c short.c
+    grow 92
+    no commit second
+    prints "tool/main.c:4: error: helper is 92 lines long, and the limit is 60"
+    cp short.c tool/main.c
+    grow 55
+    no commit second
+    prints "max-function-lines | tool:helper | 55 | <why it is right here>"
+    accept "max-function-lines | tool:helper | 55 | it is one table"
+    ok commit second
+    notes | grep -q '^size=tool:helper ' && fail "only subsystems have their sizes noted: $(notes)"
+    ok git push origin main
+}
+
+scenario_adopting_policies_without_subsystems() {
+    plain_project
+    grow 92
+    mv architecture_policies.cmake policies && : > architecture_policies.cmake
+    ok commit before --no-verify
+    mv policies architecture_policies.cmake
+    ok configure
+    no check
+    prints "no earlier commit has subsystems or architecture policies"
+    prints "check architecture --start"
+    ok check --start
+    prints "Now known, and only reported again if they get worse: 1 errors, 0 warnings"
+    ok commit policies
+    ok git push origin main
+    ok cmake --build build
+    silent "helper is"
+    sed -i 's/    return x;/    x++;\n&/' tool/main.c
+    no check
+    prints "helper is 93 lines long"
+}
+
 # ---- Accepted warnings -------------------------------------------------------
 
 scenario_accepting_a_warning() {
@@ -447,7 +515,7 @@ scenario_adopting_policies() {
     max_dependencies 3 1
     ok configure
     no commit policies
-    prints "no earlier commit has subsystems"
+    prints "no earlier commit has subsystems or architecture policies"
     prints "check architecture --start"
     closes
     ok check --start
@@ -699,12 +767,12 @@ scenario_libraries_that_are_not_subsystems() {
     printf '%s\n' 'add_subdirectory(legacy)' 'add_library(old STATIC legacy/legacy.c)' >> CMakeLists.txt
     ok configure
     ok check
-    prints "Not checked, as these libraries aren't subsystems: old, legacy"
+    prints "Boundaries aren't checked for these libraries, as they aren't subsystems: old, legacy"
     # Those in a submodule are someone else's.
     git init --quiet legacy
     ok configure
     ok check
-    prints "Not checked, as these libraries aren't subsystems: old"
+    prints "Boundaries aren't checked for these libraries, as they aren't subsystems: old"
     silent "legacy"
 }
 
