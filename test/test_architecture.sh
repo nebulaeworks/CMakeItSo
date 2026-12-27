@@ -8,113 +8,24 @@
 set -uo pipefail
 
 test_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+suite=architecture
+fixture=$test_dir/fixtures/architecture
 only=${1:-}
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 closing="DO NOT IGNORE WARNINGS: Either fix or suppress them but YOU MUST JUSTIFY YOUR CHOICE"
-jobs=$(getconf _NPROCESSORS_ONLN)
+. "$test_dir/harness.sh"
 
-# CMake looks at the compilers once for each generator, not once for each case,
-# as that takes longer than all the rest.
-gcc_args=""
-clang_args="-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++"
-mkdir "$work/empty"
-printf '%s\n' 'cmake_minimum_required(VERSION 3.24)' 'project(empty C CXX)' \
-    > "$work/empty/CMakeLists.txt"
-for generator in Ninja "Unix Makefiles"; do
-    for compiler in gcc clang; do
-        args=${compiler}_args
-        # shellcheck disable=SC2086
-        cmake -G "$generator" -S "$work/empty" -B "$work/$compiler $generator" \
-            ${!args} > "$work/$compiler $generator.log" 2>&1 &
-    done
-done
-wait
-
-# run_case <directory> <generator> <expected> <args> <change> <patterns...>
-run_case() {
-    local dir=$1 generator=$2 expected=$3 args=$4 change=$5
-    shift 5
-    local project="$dir/the project" result=pass pattern
-    mkdir -p "$dir"
-    cp -r "$test_dir/fixtures/architecture" "$project"
-    cd "$project" || return 1
-    git init --quiet .
-    local compiler=gcc
-    [[ $args == *clang* ]] && compiler=clang
-    mkdir -p build/CMakeFiles
-    cp -r "$work/$compiler $generator"/CMakeFiles/[0-9]* build/CMakeFiles/
-    # Puts a line at the start of a file, or a text in place of another.
-    first() { printf '%s\n' "$2" | cat - "$1" > "$dir/new" && cp "$dir/new" "$1"; }
-    replace() {
-        grep -qF -- "$2" "$1" || { echo "the change doesn't apply: $2"; return 1; }
-        local text
-        text=$(< "$1")
-        printf '%s\n' "${text/"$2"/"$3"}" > "$1"
-    }
-    # The same at the end of a file.
-    last() { printf '%s\n' "$2" >> "$1"; }
-    policy() { last architecture_policies.cmake "$1"; }
-    build() { cmake --build build --parallel 2; }
-    configure() {
-        eval "cmake -G '$generator' -S . -B build -DCMAKEITSO_DIR='${test_dir%/*}' $args"
-    }
-    {
-        if ! eval "$change"; then
-            result=setup
-        elif ! configure; then
-            result=configure
-        elif ! build; then
-            result=build
-        fi
-    } > "$dir/output" 2>&1
-    [[ $result == "$expected" ]] || {
-        echo "expected: $expected, got: $result"
-        return 1
-    }
-    # CMake wraps long messages.
-    tr -s ' \n' ' ' < "$dir/output" > "$dir/unwrapped"
-    for pattern in "$@"; do
-        if [[ $pattern == !* ]]; then
-            ! grep -qF -- "${pattern#!}" "$dir/unwrapped" || {
-                echo "should not print: ${pattern#!}"
-                return 1
-            }
-        elif [[ $pattern == LAST ]]; then
-            # Ninja and Make add lines of their own after it.
-            [[ $(grep -vE '^(\[|make|gmake|$|Built target)' "$dir/output" | tail -1) == "$closing" ]] || {
-                echo "the closing message isn't last"
-                return 1
-            }
-        else
-            grep -qF -- "$pattern" "$dir/unwrapped" || {
-                echo "should print: $pattern"
-                return 1
-            }
-        fi
-    done
+# For the changes that the cases make.
+policy() { last architecture_policies.cmake "$1"; }
+build() { cmake --build build --parallel 2; }
+configure() {
+    eval "cmake -G '$generator' -S . -B build -DCMAKEITSO_DIR='${test_dir%/*}' $args"
 }
-
-# check <name> <expected> <args> <change> <patterns...>
-#
-# <expected> is pass, or configure or build for the step that has to fail.
-# <args> are for configuring, and <change> is shell code that runs in the copy.
-# A pattern that starts with ! must not be printed, and LAST means that the
-# closing message has to come last.
-count=0
-check() {
-    local name=$1 generator
-    shift
-    [[ $name == *"$only"* ]] || return 0
-    for generator in Ninja "Unix Makefiles"; do
-        while (($(jobs -rp | wc -l) >= jobs)); do wait -n; done
-        count=$((count + 1))
-        local dir="$work/$count"
-        mkdir "$dir"
-        echo "$name ($generator)" > "$dir/name"
-        (run_case "$dir" "$generator" "$@" > "$dir/problem" && touch "$dir/passed") &
-    done
+run_steps() {
+    if ! configure; then
+        result=configure
+    elif ! build; then
+        result=build
+    fi
 }
 
 # ---- Projects that keep to their policies ------------------------------------
@@ -1898,18 +1809,4 @@ if [[ "the reference" == *"$only"* ]]; then
     : > "$work/$count/problem"
 fi
 
-wait
-failed=0
-for ((number = 1; number <= count; number++)); do
-    dir="$work/$number"
-    if [[ ! -e $dir/passed ]]; then
-        failed=$((failed + 1))
-        echo "FAIL $(< "$dir/name"): $(< "$dir/problem")"
-        tail -n 25 "$dir/output" | sed 's/^/    /'
-    fi
-done
-if ((failed > 0)); then
-    echo "$failed of $count architecture cases failed"
-    exit 1
-fi
-echo "PASS architecture ($count cases)"
+finish
