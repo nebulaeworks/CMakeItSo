@@ -14,15 +14,29 @@ function(_add_static_analysis_stubs REASON)
     set_property(GLOBAL PROPERTY STATIC_ANALYSIS_UNAVAILABLE "${REASON}")
 endfunction()
 
+# Writes TEXT to a file for a check to depend on, if there are behaviour policies, or
+# have been, and puts its name in OUT_VAR, or else nothing. The file only changes if TEXT
+# does, so that a change of the policies runs the check again only if it affects it,
+# also with Makefiles.
+function(_add_policy_dependency OUT_VAR HAS_POLICIES NAME TEXT)
+    set(FILE "${PROJECT_BINARY_DIR}/static-analysis/behaviour/${NAME}.txt")
+    set(${OUT_VAR} "" PARENT_SCOPE)
+    if(HAS_POLICIES OR EXISTS "${FILE}")
+        file(CONFIGURE OUTPUT "${FILE}" CONTENT "@TEXT@\n" @ONLY)
+        set(${OUT_VAR} "${FILE}" PARENT_SCOPE)
+    endif()
+endfunction()
+
 # Adds a check of one source file and appends its result file to OUT_VAR.
 # Checks marked COMPILED run again when any header the source includes
-# changes, and the others only when the source itself does.
+# changes, and the others only when the source itself does. ARGS go to the runner,
+# and the check also runs again when a file in DEPENDS changes.
 function(_add_file_check OUT_VAR CHECK TOOL SOURCE)
-    cmake_parse_arguments(FILE "COMPILED" "CONFIG" "" ${ARGN})
+    cmake_parse_arguments(FILE "COMPILED" "CONFIG" "ARGS;DEPENDS" ${ARGN})
     file(RELATIVE_PATH REL_SOURCE "${PROJECT_SOURCE_DIR}" "${SOURCE}")
     set(RESULT "${PROJECT_BINARY_DIR}/static-analysis/${CHECK}/${REL_SOURCE}.txt")
 
-    set(DEPENDENCIES "${SOURCE}" "${_ANALYSIS_RUNNER}" ${FILE_CONFIG})
+    set(DEPENDENCIES "${SOURCE}" "${_ANALYSIS_RUNNER}" ${FILE_CONFIG} ${FILE_DEPENDS})
     set(DEPFILE_ARGS)
     if(FILE_COMPILED)
         list(APPEND DEPENDENCIES "${PROJECT_BINARY_DIR}/compile_commands.json")
@@ -37,6 +51,7 @@ function(_add_file_check OUT_VAR CHECK TOOL SOURCE)
                 -DRESULT=${RESULT}
                 -DCONFIG=${FILE_CONFIG}
                 -DBUILD_DIR=${PROJECT_BINARY_DIR}
+                ${FILE_ARGS}
                 -P ${_ANALYSIS_RUNNER}
         DEPENDS ${DEPENDENCIES}
         ${DEPFILE_ARGS}
@@ -97,6 +112,10 @@ endfunction()
 # again. Generators that build one file at a time, such as Unix Makefiles,
 # need `cmake --build <dir> --parallel` to run the checks side by side.
 #
+# With behaviour policies (see behaviour.cmake), the policies choose the checks of
+# clang-tidy, GCC's analyzer, Cppcheck and Flawfinder, and clang-tidy's file only
+# gives them their options. A warning of a check that is off is left out.
+#
 # Exceptions go in CONFIG_DIR rather than in comments in the code. Both files
 # are optional:
 #
@@ -130,6 +149,31 @@ function(add_static_analysis)
         message(FATAL_ERROR "add_static_analysis() needs CMAKE_EXPORT_COMPILE_COMMANDS to be ON")
     endif()
 
+    # The behaviour policies are those of the top-level project, and have all been
+    # declared by now: behaviour_policy() stops if it comes later.
+    set(HAS_POLICIES FALSE)
+    if(PROJECT_IS_TOP_LEVEL)
+        set_property(GLOBAL PROPERTY _BEHAVIOUR_ANALYSIS_ADDED TRUE)
+        get_property(IS_DECLARED GLOBAL PROPERTY _BEHAVIOUR_STARTED)
+        if(IS_DECLARED AND BEHAVIOUR_ENFORCE)
+            set(HAS_POLICIES TRUE)
+        endif()
+    endif()
+    if(HAS_POLICIES AND EXISTS "${CONFIG_DIR}/clang-tidy")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CONFIG_DIR}/clang-tidy")
+        file(READ "${CONFIG_DIR}/clang-tidy" TIDY_SETTINGS)
+        if(TIDY_SETTINGS MATCHES "(^|[\n{,])[ \t]*[\"']?Checks[\"']?[ \t]*:")
+            file(RELATIVE_PATH TIDY_NAME "${PROJECT_SOURCE_DIR}" "${CONFIG_DIR}/clang-tidy")
+            message(FATAL_ERROR "${TIDY_NAME} has Checks, but the behaviour policies choose the checks. Turn a check on or off with behaviour_policy(GLOBAL CHECK <name> <level>), and keep only the options and HeaderFilterRegex in the file.")
+        endif()
+    endif()
+    if(HAS_POLICIES AND ANALYSIS_FLAWFINDER_DIRS)
+        _behaviour_wants_flawfinder(IS_WANTED)
+        if(NOT IS_WANTED)
+            set(ANALYSIS_FLAWFINDER_DIRS "")
+        endif()
+    endif()
+
     find_program(CLANG_TIDY_EXECUTABLE clang-tidy)
     find_program(CPPCHECK_EXECUTABLE cppcheck)
     set(MISSING_TOOLS)
@@ -156,6 +200,57 @@ function(add_static_analysis)
         set(TIDY_CONFIG CONFIG "${CONFIG_DIR}/clang-tidy")
     endif()
 
+    set(RESULTS_DIR "${PROJECT_BINARY_DIR}/static-analysis")
+
+    # What the behaviour policies have each tool run. Without them, the runner and
+    # clang-tidy's file say that.
+    set(RUN_TIDY_QUICK TRUE)
+    set(RUN_TIDY_FULL TRUE)
+    set(TIDY_QUICK_ARGS)
+    set(TIDY_FULL_ARGS)
+    set(COMPILER_ARGS)
+    set(CPPCHECK_SUPPRESSIONS)
+    set(REPORT_ARGS)
+    if(HAS_POLICIES)
+        set(GCC "")
+        if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+            set(GCC "${CMAKE_C_COMPILER}")
+        endif()
+        set(REPORT_SETTINGS "${RESULTS_DIR}/behaviour/report.cmake")
+        _behaviour_find_tool_checks(WANTED "${CLANG_TIDY_EXECUTABLE}" "${CPPCHECK_EXECUTABLE}"
+            "${GCC}" "${REPORT_SETTINGS}")
+        set(REPORT_ARGS -DBEHAVIOUR=${REPORT_SETTINGS})
+
+        # The Clang analyzer is slow, so only check-full runs it.
+        set(TIDY_FULL_LIST ${WANTED_TIDY})
+        set(TIDY_QUICK_LIST ${WANTED_TIDY})
+        list(FILTER TIDY_QUICK_LIST EXCLUDE REGEX "^clang-analyzer-")
+        foreach(KIND QUICK FULL)
+            if("${TIDY_${KIND}_LIST}" STREQUAL "")
+                # clang-tidy refuses to run without a check of its own.
+                set(RUN_TIDY_${KIND} FALSE)
+            endif()
+            list(JOIN TIDY_${KIND}_LIST "," CHECKS)
+            # The compiler's warnings. The report leaves out those that are off.
+            set(TIDY_${KIND}_ARGS "-DTIDY_CHECKS=-*,${CHECKS},clang-diagnostic-*")
+        endforeach()
+
+        set(ANALYZER OFF)
+        if(WANTED_ANALYZER)
+            set(ANALYZER ON)
+        endif()
+        list(JOIN WANTED_ANALYZER_OFF "," ANALYZER_OFF)
+        set(COMPILER_ARGS -DANALYZER=${ANALYZER} -DANALYZER_OFF=${ANALYZER_OFF})
+
+        foreach(ID IN LISTS WANTED_CPPCHECK_OFF)
+            list(APPEND CPPCHECK_SUPPRESSIONS "--suppress=${ID}")
+        endforeach()
+    endif()
+    _add_policy_dependency(TIDY_QUICK_DEPENDS ${HAS_POLICIES} tidy-quick "${TIDY_QUICK_ARGS}")
+    _add_policy_dependency(TIDY_FULL_DEPENDS ${HAS_POLICIES} tidy-full "${TIDY_FULL_ARGS}")
+    _add_policy_dependency(COMPILER_DEPENDS ${HAS_POLICIES} compiler "${COMPILER_ARGS}")
+    _add_policy_dependency(CPPCHECK_DEPENDS ${HAS_POLICIES} cppcheck "${CPPCHECK_SUPPRESSIONS}")
+
     set(SHARED_RESULTS)
     set(QUICK_RESULTS)
     set(FULL_RESULTS)
@@ -174,21 +269,29 @@ function(add_static_analysis)
                 CONFIG "${_ENFORCE_STYLE_FILE}")
         endforeach()
         foreach(FILE IN LISTS C_SOURCES)
-            _add_file_check(SHARED_RESULTS compiler "${CMAKE_C_COMPILER_ID}" "${FILE}" COMPILED)
+            _add_file_check(SHARED_RESULTS compiler "${CMAKE_C_COMPILER_ID}" "${FILE}" COMPILED
+                ARGS ${COMPILER_ARGS} DEPENDS ${COMPILER_DEPENDS})
         endforeach()
+        # Without policies, clang-tidy's file can limit functions, which isn't for
+        # tests. The policies leave that to the architecture.
         set(TIDY_CHECK tidy-unlimited)
-        if(DIR IN_LIST ANALYSIS_SOURCE_DIRS)
+        if(DIR IN_LIST ANALYSIS_SOURCE_DIRS OR HAS_POLICIES)
             set(TIDY_CHECK tidy-full)
         endif()
-        foreach(FILE IN LISTS C_SOURCES CXX_SOURCES)
-            _add_file_check(FULL_RESULTS ${TIDY_CHECK} "${CLANG_TIDY_EXECUTABLE}" "${FILE}"
-                COMPILED ${TIDY_CONFIG})
-        endforeach()
+        if(RUN_TIDY_FULL)
+            foreach(FILE IN LISTS C_SOURCES CXX_SOURCES)
+                _add_file_check(FULL_RESULTS ${TIDY_CHECK} "${CLANG_TIDY_EXECUTABLE}" "${FILE}"
+                    COMPILED ${TIDY_CONFIG} ARGS ${TIDY_FULL_ARGS} DEPENDS ${TIDY_FULL_DEPENDS})
+            endforeach()
+        endif()
 
         if(DIR IN_LIST ANALYSIS_SOURCE_DIRS)
             foreach(FILE IN LISTS C_SOURCES CXX_SOURCES)
-                _add_file_check(QUICK_RESULTS tidy-quick "${CLANG_TIDY_EXECUTABLE}" "${FILE}"
-                    COMPILED ${TIDY_CONFIG})
+                if(RUN_TIDY_QUICK)
+                    _add_file_check(QUICK_RESULTS tidy-quick "${CLANG_TIDY_EXECUTABLE}" "${FILE}"
+                        COMPILED ${TIDY_CONFIG} ARGS ${TIDY_QUICK_ARGS}
+                        DEPENDS ${TIDY_QUICK_DEPENDS})
+                endif()
                 _add_file_check(METRICS_RESULTS metrics "${CLANG_TIDY_EXECUTABLE}" "${FILE}"
                     COMPILED)
             endforeach()
@@ -196,7 +299,6 @@ function(add_static_analysis)
         endif()
     endforeach()
 
-    set(RESULTS_DIR "${PROJECT_BINARY_DIR}/static-analysis")
     file(MAKE_DIRECTORY "${RESULTS_DIR}/cppcheck-cache")
 
     # Cppcheck looks at all the files together, and keeps its own record of
@@ -215,12 +317,14 @@ function(add_static_analysis)
                 --cppcheck-build-dir=${RESULTS_DIR}/cppcheck-cache
                 --enable=warning,style,performance,portability
                 --suppress=missingIncludeSystem
+                ${CPPCHECK_SUPPRESSIONS}
                 --template=gcc
                 --quiet
                 -j ${CORES}
                 --output-file=${RESULTS_DIR}/cppcheck.txt
                 ${CPPCHECK_ARGS}
         DEPENDS ${CHECKED_FILES} "${PROJECT_BINARY_DIR}/compile_commands.json"
+                ${CPPCHECK_DEPENDS}
         COMMENT "Checking ${ANALYSIS_SOURCE_DIRS} (cppcheck)"
         VERBATIM)
     list(APPEND SHARED_RESULTS "${RESULTS_DIR}/cppcheck.txt")
@@ -294,6 +398,7 @@ function(add_static_analysis)
                     -DFIND_UNUSED_REVIEWS=${FIND_UNUSED_REVIEWS_${KIND}}
                     -DBUILD_DIR=${PROJECT_BINARY_DIR}
                     ${METRICS_ARGS}
+                    ${REPORT_ARGS}
                     -P ${_ANALYSIS_RUNNER})
         set(${KIND_UPPER}_RESULTS ${RESULTS} ${METRICS_RESULTS})
     endforeach()

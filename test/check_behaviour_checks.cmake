@@ -110,6 +110,10 @@ expect_all(STYLE misc-unused-using-decls misc-unused-alias-decls cppcheck-variab
     modernize-use-auto misc-include-cleaner
     misc-non-private-member-variables-in-classes misc-use-anonymous-namespace
     bugprone-signed-bitwise clang-format)
+# Families that are for one platform or library.
+expect_all(STYLE android-cloexec-fopen concurrency-mt-unsafe darwin-dispatch-once-nonstatic
+    mpi-type-mismatch objc-super-self openmp-use-default-none linuxkernel-not-there-yet)
+expect(IGNORED_FAILURE linuxkernel-must-check-errs)
 
 foreach(PAIR
         readability-function-size=MAX_FUNCTION_LINES

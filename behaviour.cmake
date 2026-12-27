@@ -17,8 +17,11 @@
 #       BECAUSE "C promotes every small unsigned number to int")
 #   behaviour_policy(GLOBAL LEAK WARN AT PUSH)
 #
-# Include the policies before add_static_analysis(). Only those of the top-level
-# project count. -DBEHAVIOUR_ENFORCE=OFF turns them off.
+# Include the policies before add_static_analysis(), which then runs the checks that
+# they ask for: those above OFF in some scope. Which rule each check belongs to is in
+# behaviourChecks.cmake. conf/clang-tidy only gives the checks their options, and may not
+# have Checks. Only the policies of the top-level project count. -DBEHAVIOUR_ENFORCE=OFF
+# turns them off.
 #
 # The rules, and what behaviour_preset(recommended) sets them to:
 #
@@ -81,6 +84,14 @@ function(_behaviour_start)
     endif()
 endfunction()
 
+# Stops if add_static_analysis() has been called, as it has chosen the checks by then.
+function(_behaviour_check_order CALL)
+    get_property(IS_ADDED GLOBAL PROPERTY _BEHAVIOUR_ANALYSIS_ADDED)
+    if(IS_ADDED AND BEHAVIOUR_ENFORCE)
+        message(FATAL_ERROR "${CALL} has to come before add_static_analysis()")
+    endif()
+endfunction()
+
 # behaviour_preset(recommended)
 #
 # Sets the levels that are listed at the top of this file. It is wider than GLOBAL, so
@@ -98,6 +109,7 @@ function(behaviour_preset NAME)
     elseif(EXISTING)
         message(FATAL_ERROR "behaviour_preset(${NAME}): there already is behaviour_preset(${EXISTING})")
     endif()
+    _behaviour_check_order("behaviour_preset(${NAME})")
     _behaviour_set(PRESET ${NAME})
     foreach(ENTRY IN LISTS _BEHAVIOUR_PRESET_${NAME})
         string(REPLACE "=" ";" PARTS "${ENTRY}")
@@ -169,7 +181,9 @@ endfunction()
 #            arch_group() and add_subsystem(). A pattern is relative to the project,
 #            and may end in *, which also matches /
 #   <rule>   one of those at the top of this file, or CHECK <name> for one check of a
-#            tool, which takes no number
+#            tool, which takes no number. The name is the one that the tool reports,
+#            with cppcheck- before Cppcheck's. Checks that are about how the code is
+#            organised are refused: arch_policy() has them
 #   <level>  FAIL  can't be accepted, and stops the build if the compiler finds it
 #            WARN  stops a commit, unless it is accepted with a reason
 #            INFO  is only counted
@@ -183,6 +197,7 @@ endfunction()
 # of two patterns, the longer one. In the same scope, CHECK wins over the rule that the
 # check belongs to. A policy that is looser than what holds without it needs BECAUSE,
 # and where a wider one is FINAL, nothing narrower may be looser than what applies there.
+# That goes for a CHECK and the rule of the check as well.
 function(behaviour_policy SCOPE)
     if(NOT PROJECT_IS_TOP_LEVEL)
         return()
@@ -223,8 +238,14 @@ function(behaviour_policy SCOPE)
             message(FATAL_ERROR "behaviour_policy(${WHERE} CHECK): CHECK needs the name of a check and a level")
         endif()
         list(POP_FRONT REST CHECK_NAME)
-        set(SUBJECT "CHECK_${CHECK_NAME}")
         set(CALL "behaviour_policy(${WHERE} CHECK ${CHECK_NAME})")
+        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+        behaviour_normalise_check(CHECK_NAME "" "${CHECK_NAME}")
+        behaviour_find_rule(PLACE "${CHECK_NAME}")
+        if("${PLACE}" MATCHES "^ARCHITECTURE;(.+)$")
+            message(FATAL_ERROR "${CALL}: that is about how the code is organised. Use ${CMAKE_MATCH_1} in arch_policy()")
+        endif()
+        set(SUBJECT "CHECK_${CHECK_NAME}")
     elseif(NOT "${RULE_NAME}" IN_LIST _BEHAVIOUR_RULES)
         list(JOIN _BEHAVIOUR_RULES " " KNOWN)
         message(FATAL_ERROR "${CALL}: there is no such rule. There are: ${KNOWN}")
@@ -248,6 +269,7 @@ function(behaviour_policy SCOPE)
         message(FATAL_ERROR "${CALL} has to end in FAIL, WARN, INFO or OFF, before AT, BECAUSE, INSTEAD and FINAL")
     endif()
     _behaviour_read_numbers(NEW "${CALL}" "${SUBJECT}" ${LEVEL} ${REST})
+    _behaviour_check_order("${CALL}")
 
     _behaviour_get(EXISTING "SET_${SCOPE}_${NAME}_${SUBJECT}")
     if(EXISTING)
@@ -262,6 +284,10 @@ function(behaviour_policy SCOPE)
     _behaviour_set("SET_${SCOPE}_${NAME}_${SUBJECT}" ${NUMBER})
     if("${SCOPE}" STREQUAL "PATHS")
         set_property(GLOBAL APPEND PROPERTY _BEHAVIOUR_PATTERNS "${NAME}")
+    endif()
+    set_property(GLOBAL APPEND PROPERTY _BEHAVIOUR_PLACES "${SCOPE}|${NAME}")
+    if("${RULE_NAME}" STREQUAL "CHECK")
+        set_property(GLOBAL APPEND PROPERTY _BEHAVIOUR_CHECK_NAMES "${CHECK_NAME}")
     endif()
     foreach(KEY SCOPE NAME SUBJECT CALL)
         _behaviour_set("POLICY_${NUMBER}_${KEY}" "${${KEY}}")
@@ -471,6 +497,179 @@ function(_behaviour_find_level PREFIX RULE_NAME CHECK PATH)
     set(${PREFIX}_INSTEAD "${INSTEAD}" PARENT_SCOPE)
 endfunction()
 
+# ---- Which checks to run -----------------------------------------------------
+
+# These need behaviourChecks.cmake, which the functions that call them include.
+
+# Sets OUT_VAR to the places that the map has CHECK in: more than one if it depends on
+# what a finding says, and ARCHITECTURE for those of arch_policy().
+function(_behaviour_find_places OUT_VAR CHECK)
+    behaviour_find_rule(FOUND "${CHECK}")
+    if("${FOUND}" MATCHES "^ARCHITECTURE;")
+        set(${OUT_VAR} ARCHITECTURE PARENT_SCOPE)
+        return()
+    endif()
+    foreach(ENTRY IN LISTS _BEHAVIOUR_CHECK_MESSAGES)
+        string(REGEX MATCH "^([^|]+)[|]([^|]+)[|]" IGNORED "${ENTRY}")
+        if("${CMAKE_MATCH_2}" STREQUAL "${CHECK}")
+            list(APPEND FOUND ${CMAKE_MATCH_1})
+        endif()
+    endforeach()
+    list(REMOVE_DUPLICATES FOUND)
+    set(${OUT_VAR} "${FOUND}" PARENT_SCOPE)
+endfunction()
+
+# Sets OUT_VAR to whether CHECK, as one of the rule RULE_NAME, is above OFF in any scope.
+# Without CHECK, whether the rule is.
+function(_behaviour_is_wanted OUT_VAR RULE_NAME CHECK)
+    set(${OUT_VAR} FALSE PARENT_SCOPE)
+    get_property(PLACES GLOBAL PROPERTY _BEHAVIOUR_PLACES)
+    list(PREPEND PLACES "GLOBAL|")
+    list(REMOVE_DUPLICATES PLACES)
+    foreach(PLACE IN LISTS PLACES)
+        string(REPLACE "|" "_" KEY "${PLACE}")
+        set(NUMBER "")
+        if(NOT "${CHECK}" STREQUAL "")
+            _behaviour_get(NUMBER "SET_${KEY}_CHECK_${CHECK}")
+        endif()
+        if("${NUMBER}" STREQUAL "")
+            _behaviour_get(NUMBER "SET_${KEY}_${RULE_NAME}")
+        endif()
+        set(LEVEL "")
+        if(NOT "${NUMBER}" STREQUAL "")
+            _behaviour_get(LEVEL "POLICY_${NUMBER}_LEVEL")
+        elseif("${PLACE}" STREQUAL "GLOBAL|")
+            _behaviour_get(LEVEL "PRESET_${RULE_NAME}")
+        endif()
+        if(NOT "${LEVEL}" STREQUAL "" AND NOT "${LEVEL}" STREQUAL "OFF")
+            set(${OUT_VAR} TRUE PARENT_SCOPE)
+            return()
+        endif()
+    endforeach()
+endfunction()
+
+# Sets OUT_VAR to whether the tool has to run CHECK.
+function(_behaviour_is_run OUT_VAR CHECK)
+    set(${OUT_VAR} FALSE PARENT_SCOPE)
+    _behaviour_find_places(PLACES "${CHECK}")
+    # No policy is for STYLE, so only a CHECK turns one of those on.
+    list(REMOVE_ITEM PLACES ARCHITECTURE)
+    foreach(PLACE IN LISTS PLACES)
+        _behaviour_is_wanted(IS_WANTED ${PLACE} "${CHECK}")
+        if(IS_WANTED)
+            set(${OUT_VAR} TRUE PARENT_SCOPE)
+            return()
+        endif()
+    endforeach()
+endfunction()
+
+# Sets OUT_VAR to whether Flawfinder has to run.
+function(_behaviour_wants_flawfinder OUT_VAR)
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+    _behaviour_is_wanted(IS_WANTED UNSAFE_CALL "")
+    get_property(NAMES GLOBAL PROPERTY _BEHAVIOUR_CHECK_NAMES)
+    foreach(NAME IN LISTS NAMES)
+        if("${NAME}" MATCHES "^flawfinder-")
+            _behaviour_is_run(IS_RUN "${NAME}")
+            if(IS_RUN)
+                set(IS_WANTED TRUE)
+            endif()
+        endif()
+    endforeach()
+    set(${OUT_VAR} ${IS_WANTED} PARENT_SCOPE)
+endfunction()
+
+# Finds what the tools have to run, for add_static_analysis(). Sets
+#   <PREFIX>_TIDY          the checks of clang-tidy to run
+#   <PREFIX>_ANALYZER      whether GCC's analyzer is to run
+#   <PREFIX>_ANALYZER_OFF  the options that turn off those of its warnings that aren't
+#                          wanted
+#   <PREFIX>_CPPCHECK_OFF  the checks of Cppcheck that aren't wanted
+# and writes what the report needs to know to the file SETTINGS. GCC is the C compiler if
+# it is GCC, and else empty. Which checks there are, the tools say themselves.
+function(_behaviour_find_tool_checks PREFIX TIDY CPPCHECK GCC SETTINGS)
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+
+    execute_process(COMMAND "${TIDY}" "--config={}" --list-checks "--checks=*"
+        OUTPUT_VARIABLE OUTPUT COMMAND_ERROR_IS_FATAL ANY)
+    string(REGEX MATCHALL "\n +[^ \n]+" NAMES "${OUTPUT}")
+    list(TRANSFORM NAMES STRIP)
+    set(TIDY_CHECKS)
+    foreach(NAME IN LISTS NAMES)
+        _behaviour_is_run(IS_RUN "${NAME}")
+        if(IS_RUN)
+            list(APPEND TIDY_CHECKS "${NAME}")
+        endif()
+    endforeach()
+
+    set(ANALYZER FALSE)
+    set(ANALYZER_OFF)
+    if(NOT "${GCC}" STREQUAL "")
+        execute_process(COMMAND "${GCC}" -Q --help=warnings
+            OUTPUT_VARIABLE OUTPUT COMMAND_ERROR_IS_FATAL ANY)
+        string(REGEX MATCHALL "-Wanalyzer-[a-z0-9-]+" NAMES "${OUTPUT}")
+        list(REMOVE_DUPLICATES NAMES)
+        foreach(NAME IN LISTS NAMES)
+            _behaviour_is_run(IS_RUN "${NAME}")
+            if(IS_RUN)
+                set(ANALYZER TRUE)
+            else()
+                string(REPLACE "-Wanalyzer-" "-Wno-analyzer-" NAME "${NAME}")
+                list(APPEND ANALYZER_OFF "${NAME}")
+            endif()
+        endforeach()
+    endif()
+
+    execute_process(COMMAND "${CPPCHECK}" --errorlist
+        OUTPUT_VARIABLE OUTPUT COMMAND_ERROR_IS_FATAL ANY)
+    string(REGEX MATCHALL "<error id=\"[^\"]+\" severity=\"[a-z]+\"" NAMES "${OUTPUT}")
+    # What says that the code can't be checked is always an error, and information isn't
+    # asked for anyway.
+    list(FILTER NAMES EXCLUDE REGEX
+        "id=\"(syntaxError|preprocessorErrorDirective)\"|severity=\"information\"")
+    list(TRANSFORM NAMES REPLACE "^<error id=\"([^\"]+)\".*$" "\\1")
+    list(REMOVE_DUPLICATES NAMES)
+    set(CPPCHECK_OFF)
+    foreach(NAME IN LISTS NAMES)
+        _behaviour_is_run(IS_RUN "cppcheck-${NAME}")
+        if(NOT IS_RUN)
+            list(APPEND CPPCHECK_OFF "${NAME}")
+        endif()
+    endforeach()
+
+    # For the report: the rules that are on somewhere, the checks that have a CHECK, and
+    # for those, the rules that they are on for.
+    set(ON_RULES)
+    foreach(RULE_NAME IN LISTS _BEHAVIOUR_RULES)
+        _behaviour_is_wanted(IS_WANTED ${RULE_NAME} "")
+        if(IS_WANTED)
+            list(APPEND ON_RULES ${RULE_NAME})
+        endif()
+    endforeach()
+    get_property(CHECK_NAMES GLOBAL PROPERTY _BEHAVIOUR_CHECK_NAMES)
+    list(REMOVE_DUPLICATES CHECK_NAMES)
+    set(ON_CHECKS)
+    foreach(NAME IN LISTS CHECK_NAMES)
+        _behaviour_find_places(PLACES "${NAME}")
+        foreach(PLACE IN LISTS PLACES)
+            _behaviour_is_wanted(IS_WANTED ${PLACE} "${NAME}")
+            if(IS_WANTED)
+                list(APPEND ON_CHECKS "${NAME}=${PLACE}")
+            endif()
+        endforeach()
+    endforeach()
+    file(CONFIGURE OUTPUT "${SETTINGS}" @ONLY CONTENT
+"set(BEHAVIOUR_ON_RULES [==[@ON_RULES@]==])
+set(BEHAVIOUR_CHECK_NAMES [==[@CHECK_NAMES@]==])
+set(BEHAVIOUR_ON_CHECKS [==[@ON_CHECKS@]==])
+")
+
+    set(${PREFIX}_TIDY "${TIDY_CHECKS}" PARENT_SCOPE)
+    set(${PREFIX}_ANALYZER ${ANALYZER} PARENT_SCOPE)
+    set(${PREFIX}_ANALYZER_OFF "${ANALYZER_OFF}" PARENT_SCOPE)
+    set(${PREFIX}_CPPCHECK_OFF "${CPPCHECK_OFF}" PARENT_SCOPE)
+endfunction()
+
 # ---- Once the project has been read ------------------------------------------
 
 # Sets OUT_VAR to the subsystems that PATTERN can match files of, with "-" for the files
@@ -481,9 +680,11 @@ function(_behaviour_find_reach OUT_VAR PATTERN)
     set(${OUT_VAR} "${FOUND}" PARENT_SCOPE)
 endfunction()
 
-# Stops if the policy with NUMBER is looser than what holds without it at a place of
-# SUBSYSTEM, or "-" for none, and has no BECAUSE, or a wider one is FINAL.
-function(_behaviour_check_looser NUMBER SUBSYSTEM)
+# Stops if the policy with NUMBER is looser than what holds without it for CHECK, of the
+# rule RULE_NAME, at a place of SUBSYSTEM, or "-" for none, and has no BECAUSE, or a wider
+# one is FINAL. CHECK can be empty, for the rule itself, and so can RULE_NAME, for a check
+# without one.
+function(_behaviour_check_looser NUMBER SUBSYSTEM RULE_NAME CHECK)
     foreach(KEY SCOPE NAME SUBJECT CALL BECAUSE)
         _behaviour_get(${KEY} "POLICY_${NUMBER}_${KEY}")
     endforeach()
@@ -492,73 +693,102 @@ function(_behaviour_check_looser NUMBER SUBSYSTEM)
         set(SUBSYSTEM "")
     endif()
     _behaviour_find_groups(GROUPS "${SUBSYSTEM}")
+    set(SUBJECTS ${RULE_NAME})
+    if(NOT "${CHECK}" STREQUAL "")
+        list(APPEND SUBJECTS "CHECK_${CHECK}")
+    endif()
 
-    # What is wider, from the widest to the narrowest: WIDER has the policy of each scope
-    # that holds without this one. Any of the others can be FINAL.
-    set(WIDER)
+    # What holds without it: the preset, and then whatever is wider, from the widest to
+    # the narrowest, as _behaviour_find_level() reads it. Any of them can be FINAL.
+    set(WIDE_LEVEL OFF)
+    foreach(KEY LIMIT HARD_LEVEL HARD_LIMIT)
+        set(WIDE_${KEY} "")
+    endforeach()
+    if(NOT "${RULE_NAME}" STREQUAL "")
+        _behaviour_get(PRESET_LEVEL "PRESET_${RULE_NAME}")
+        if(PRESET_LEVEL)
+            set(WIDE_LEVEL ${PRESET_LEVEL})
+            _behaviour_get(PRESET PRESET)
+            set(OTHER_CALL "behaviour_preset(${PRESET})")
+        endif()
+    endif()
     set(FINAL_CALL "")
     foreach(OTHER GLOBAL GROUP SUBSYSTEM PATHS)
-        if("${OTHER}" STREQUAL "${SCOPE}" AND NOT "${SCOPE}" STREQUAL "PATHS")
-            break()
-        endif()
-        set(NAMES ${GROUPS})
-        if("${OTHER}" STREQUAL "GLOBAL")
-            set(NAMES "")
-        elseif("${OTHER}" STREQUAL "SUBSYSTEM")
-            set(NAMES ${SUBSYSTEM})
-        elseif("${OTHER}" STREQUAL "PATHS")
-            # Those that match all that this one does.
-            set(NAMES)
-            get_property(PATTERNS GLOBAL PROPERTY _BEHAVIOUR_PATTERNS)
-            list(REMOVE_DUPLICATES PATTERNS)
-            string(REGEX REPLACE "[*]$" "" START "${NAME}")
-            foreach(PATTERN IN LISTS PATTERNS)
-                _arch_path_covers(IS_WIDER "${PATTERN}" "${START}")
-                if(IS_WIDER AND "${PATTERN}" MATCHES "[*]$" AND NOT "${PATTERN}" STREQUAL "${NAME}")
-                    list(APPEND NAMES "${PATTERN}")
+        foreach(WHAT IN LISTS SUBJECTS)
+            # In its own scope, only what it wins over is wider, which for a CHECK is
+            # its rule.
+            set(IS_ITS_RULE FALSE)
+            if("${SUBJECT}" MATCHES "^CHECK_" AND NOT "${WHAT}" MATCHES "^CHECK_")
+                set(IS_ITS_RULE TRUE)
+            endif()
+            if("${OTHER}" STREQUAL "${SCOPE}" AND NOT "${SCOPE}" STREQUAL "PATHS"
+               AND NOT IS_ITS_RULE)
+                continue()
+            endif()
+            set(NAMES ${GROUPS})
+            if("${OTHER}" STREQUAL "GLOBAL")
+                set(NAMES "")
+            elseif("${OTHER}" STREQUAL "SUBSYSTEM")
+                set(NAMES ${SUBSYSTEM})
+            elseif("${OTHER}" STREQUAL "PATHS")
+                # Those that match all that this one does.
+                set(NAMES)
+                get_property(PATTERNS GLOBAL PROPERTY _BEHAVIOUR_PATTERNS)
+                list(REMOVE_DUPLICATES PATTERNS)
+                string(REGEX REPLACE "[*]$" "" START "${NAME}")
+                foreach(PATTERN IN LISTS PATTERNS)
+                    _arch_path_covers(IS_WIDER "${PATTERN}" "${START}")
+                    if(IS_WIDER AND "${PATTERN}" MATCHES "[*]$" AND NOT "${PATTERN}" STREQUAL "${NAME}")
+                        list(APPEND NAMES "${PATTERN}")
+                    endif()
+                endforeach()
+                if(IS_ITS_RULE)
+                    list(APPEND NAMES "${NAME}")
+                endif()
+            endif()
+            if("${OTHER}" STREQUAL "GLOBAL")
+                _behaviour_get(CANDIDATES "SET_GLOBAL__${WHAT}")
+            else()
+                set(CANDIDATES)
+                foreach(OTHER_NAME IN LISTS NAMES)
+                    _behaviour_get(FOUND "SET_${OTHER}_${OTHER_NAME}_${WHAT}")
+                    list(APPEND CANDIDATES ${FOUND})
+                endforeach()
+            endif()
+            foreach(FOUND IN LISTS CANDIDATES)
+                _behaviour_get(IS_FINAL "POLICY_${FOUND}_FINAL")
+                if(IS_FINAL)
+                    _behaviour_get(FINAL_CALL "POLICY_${FOUND}_CALL")
                 endif()
             endforeach()
-        endif()
-        if("${OTHER}" STREQUAL "GLOBAL")
-            _behaviour_get(CANDIDATES "SET_GLOBAL__${SUBJECT}")
-        else()
-            set(CANDIDATES)
-            foreach(OTHER_NAME IN LISTS NAMES)
-                _behaviour_get(FOUND "SET_${OTHER}_${OTHER_NAME}_${SUBJECT}")
-                list(APPEND CANDIDATES ${FOUND})
-            endforeach()
-        endif()
-        foreach(FOUND IN LISTS CANDIDATES)
-            _behaviour_get(IS_FINAL "POLICY_${FOUND}_FINAL")
-            if(IS_FINAL)
-                _behaviour_get(FINAL_CALL "POLICY_${FOUND}_CALL")
+            _behaviour_find_policy(FOUND ${OTHER} "${WHAT}" "${NAMES}")
+            if("${FOUND}" STREQUAL "")
+                continue()
+            endif()
+            _behaviour_read_policy(THERE ${FOUND})
+            _behaviour_get(OTHER_CALL "POLICY_${FOUND}_CALL")
+            if("${WHAT}" MATCHES "^CHECK_")
+                set(WIDE_LEVEL "${THERE_LEVEL}")
+                set(WIDE_HARD_LEVEL "")
+                set(WIDE_HARD_LIMIT "")
+            else()
+                foreach(KEY LEVEL LIMIT HARD_LEVEL HARD_LIMIT)
+                    set(WIDE_${KEY} "${THERE_${KEY}}")
+                endforeach()
             endif()
         endforeach()
-        _behaviour_find_policy(FOUND ${OTHER} "${SUBJECT}" "${NAMES}")
-        if(NOT "${FOUND}" STREQUAL "")
-            list(APPEND WIDER ${FOUND})
-        endif()
         if("${OTHER}" STREQUAL "${SCOPE}")
             break()
         endif()
     endforeach()
 
-    # What holds without it is the narrowest of them, or else the preset.
-    set(WIDE_LEVEL OFF)
-    foreach(KEY LIMIT HARD_LEVEL HARD_LIMIT)
-        set(WIDE_${KEY} "")
-    endforeach()
-    _behaviour_get(PRESET_LEVEL "PRESET_${SUBJECT}")
-    if(WIDER)
-        list(GET WIDER -1 FOUND)
-        _behaviour_read_policy(WIDE ${FOUND})
-        _behaviour_get(OTHER_CALL "POLICY_${FOUND}_CALL")
-    elseif(PRESET_LEVEL)
-        set(WIDE_LEVEL ${PRESET_LEVEL})
-        _behaviour_get(PRESET PRESET)
-        set(OTHER_CALL "behaviour_preset(${PRESET})")
+    if("${SUBJECT}" MATCHES "^CHECK_")
+        # A check has no number of its own, so it keeps that of its rule.
+        set(NEW_LIMIT "${WIDE_LIMIT}")
+        set(NEW_HARD_LEVEL "")
+        set(NEW_HARD_LIMIT "")
     endif()
-    _behaviour_is_looser(IS_LOOSER "${SUBJECT}" NEW WIDE)
+    _behaviour_is_looser(IS_LOOSER "${RULE_NAME}" NEW WIDE)
     if(NOT IS_LOOSER)
         return()
     endif()
@@ -573,11 +803,48 @@ function(_behaviour_check_looser NUMBER SUBSYSTEM)
     endif()
 endfunction()
 
-# Checks what can only be checked once all of the project has been read: that the groups
-# and subsystems of the policies are there, and that those that are looser say why.
+# Sets OUT_VAR to what the policy with NUMBER is about, each as <rule>|<check>, where "-"
+# is for none: its rule, or its CHECK with each rule that the check belongs to, and
+# for a rule also the checks of it that have a CHECK of their own elsewhere.
+function(_behaviour_find_subjects OUT_VAR NUMBER)
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+    foreach(KEY SCOPE NAME SUBJECT)
+        _behaviour_get(${KEY} "POLICY_${NUMBER}_${KEY}")
+    endforeach()
+    set(FOUND)
+    if("${SUBJECT}" MATCHES "^CHECK_(.+)$")
+        set(CHECK_NAME "${CMAKE_MATCH_1}")
+        _behaviour_find_places(PLACES "${CHECK_NAME}")
+        list(TRANSFORM PLACES REPLACE "^STYLE$" "-")
+        foreach(PLACE IN LISTS PLACES)
+            list(APPEND FOUND "${PLACE}|${CHECK_NAME}")
+        endforeach()
+    else()
+        list(APPEND FOUND "${SUBJECT}|-")
+        get_property(CHECK_NAMES GLOBAL PROPERTY _BEHAVIOUR_CHECK_NAMES)
+        list(REMOVE_DUPLICATES CHECK_NAMES)
+        foreach(CHECK_NAME IN LISTS CHECK_NAMES)
+            _behaviour_find_places(PLACES "${CHECK_NAME}")
+            # Where the check has a CHECK of its own, the rule doesn't count for it.
+            _behaviour_get(OWN "SET_${SCOPE}_${NAME}_CHECK_${CHECK_NAME}")
+            if("${SUBJECT}" IN_LIST PLACES AND "${OWN}" STREQUAL "")
+                list(APPEND FOUND "${SUBJECT}|${CHECK_NAME}")
+            endif()
+        endforeach()
+    endif()
+    set(${OUT_VAR} "${FOUND}" PARENT_SCOPE)
+endfunction()
+
+# Checks what can only be checked once all of the project has been read: that the checks
+# have been set up, that the groups and subsystems of the policies are there, and that
+# those that are looser say why.
 function(_behaviour_finish)
     if(NOT BEHAVIOUR_ENFORCE)
         return()
+    endif()
+    get_property(IS_ADDED GLOBAL PROPERTY _BEHAVIOUR_ANALYSIS_ADDED)
+    if(NOT IS_ADDED)
+        message(FATAL_ERROR "There are behaviour policies, but add_static_analysis() is never called, so nothing would check them")
     endif()
     _behaviour_find_subsystems(SUBSYSTEMS)
     get_property(GROUPS GLOBAL PROPERTY _ARCH_GROUPS)
@@ -612,8 +879,16 @@ function(_behaviour_finish)
         elseif("${SCOPE}" STREQUAL "PATHS")
             _behaviour_find_reach(REACH "${NAME}")
         endif()
+        _behaviour_find_subjects(SUBJECTS ${NUMBER})
         foreach(SUBSYSTEM IN LISTS REACH)
-            _behaviour_check_looser(${NUMBER} "${SUBSYSTEM}")
+            foreach(SUBJECT IN LISTS SUBJECTS)
+                string(REGEX MATCH "^([^|]+)[|](.+)$" IGNORED "${SUBJECT}")
+                set(RULE_NAME "${CMAKE_MATCH_1}")
+                set(CHECK_NAME "${CMAKE_MATCH_2}")
+                string(REGEX REPLACE "^-$" "" RULE_NAME "${RULE_NAME}")
+                string(REGEX REPLACE "^-$" "" CHECK_NAME "${CHECK_NAME}")
+                _behaviour_check_looser(${NUMBER} "${SUBSYSTEM}" "${RULE_NAME}" "${CHECK_NAME}")
+            endforeach()
         endforeach()
     endforeach()
 endfunction()

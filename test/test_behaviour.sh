@@ -343,10 +343,18 @@ full "a project without tests" pass \
 
 # ---- The policy language -----------------------------------------------------
 
-# Declares behaviour policies in the project, without running any check.
-with_policies='replace CMakeLists.txt "add_static_analysis(" "include(behaviour)
+add_policies() {
+    replace CMakeLists.txt "add_static_analysis(" "include(behaviour)
 include(behaviour_policies.cmake)
-add_static_analysis(" && run_check() { :; }'
+add_static_analysis("
+}
+# With policies, conf/clang-tidy only has options.
+include_policies() {
+    add_policies && printf '%s\n' "HeaderFilterRegex: '/(include|src|test)/'" "" "CheckOptions:" \
+        "  readability-function-size.ParameterThreshold: 3" > conf/clang-tidy
+}
+# Declares behaviour policies in the project, without running any check.
+with_policies='include_policies && run_check() { :; }'
 policies() { printf '%s\n' "$@" > behaviour_policies.cmake; }
 # policy <name> <expected> <policies> <patterns...>
 policy() {
@@ -556,8 +564,8 @@ print_levels(
     "SUSPICIOUS_CODE some-check wire/src/wire.c"
     "SUSPICIOUS_CODE some-check audio/src/audio.c"
     "SUSPICIOUS_CODE other-check audio/src/audio.c"
-    "-none- style-check src/scale.c"
-    "-none- style-check wire/src/wire.c"
+    "-none- readability-magic-numbers src/scale.c"
+    "-none- readability-magic-numbers wire/src/wire.c"
     "SANITIZED_TESTS - src/scale.c")
 EOF
 }
@@ -573,7 +581,7 @@ levels="'behaviour_preset(recommended)' \
     'behaviour_policy(SUBSYSTEM wire SUSPICIOUS_CODE FAIL)' \
     'behaviour_policy(SUBSYSTEM audio SUSPICIOUS_CODE FAIL)' \
     'behaviour_policy(SUBSYSTEM audio CHECK some-check INFO BECAUSE \"known\")' \
-    'behaviour_policy(SUBSYSTEM wire CHECK style-check WARN)'"
+    'behaviour_policy(SUBSYSTEM wire CHECK readability-magic-numbers WARN)'"
 check "policy: the levels at paths" pass "" "$subsystems && $with_policies && print_levels && policies $levels" \
     "LEAK - src/scale.c is FAIL <> <> ." \
     "LEAK - wire/src/wire.c is WARN <pools> <> ." \
@@ -591,8 +599,8 @@ check "policy: the levels at paths" pass "" "$subsystems && $with_policies && pr
     "SUSPICIOUS_CODE some-check wire/src/wire.c is FAIL <> <> ." \
     "SUSPICIOUS_CODE some-check audio/src/audio.c is INFO <known>" \
     "SUSPICIOUS_CODE other-check audio/src/audio.c is FAIL" \
-    "-none- style-check src/scale.c is OFF <> <> ." \
-    "-none- style-check wire/src/wire.c is WARN <> <> ." \
+    "-none- readability-magic-numbers src/scale.c is OFF <> <> ." \
+    "-none- readability-magic-numbers wire/src/wire.c is WARN <> <> ." \
     "SANITIZED_TESTS - src/scale.c is FAIL <> <> ."
 
 # A project that is part of another one has no say there.
@@ -602,5 +610,254 @@ part='mkdir part && printf "%s\n" "project(part LANGUAGES C)" "include(behaviour
 check "policy: a project inside another one" pass "" "$part"
 check "policy: turned off" pass "-DBEHAVIOUR_ENFORCE=OFF" \
     "$with_policies && policies 'behaviour_preset(recommended)' 'behaviour_policy(GLOBAL LEAK OFF)'"
+
+# A CHECK is also compared with the rule that the check belongs to.
+rejected "a check that is looser than the preset" \
+    "'behaviour_preset(recommended)' 'behaviour_policy(GLOBAL CHECK bugprone-use-after-move OFF)'" \
+    "behaviour_policy(GLOBAL CHECK bugprone-use-after-move) is looser than behaviour_preset(recommended), so it needs BECAUSE"
+rejected "a check that is looser than its rule" \
+    "'behaviour_policy(GLOBAL LEAK FAIL)' 'behaviour_policy(GLOBAL CHECK cppcheck-memleak WARN)'" \
+    "behaviour_policy(GLOBAL CHECK cppcheck-memleak) is looser than behaviour_policy(GLOBAL LEAK), so it needs BECAUSE"
+rejected "a check that is looser than a final rule" \
+    "'behaviour_policy(GLOBAL LEAK FAIL FINAL)' \
+     'behaviour_policy(PATHS test/* CHECK cppcheck-memleak OFF BECAUSE \"t\")'" \
+    "behaviour_policy(PATHS test/* CHECK cppcheck-memleak) is looser than what applies there, which is FINAL with behaviour_policy(GLOBAL LEAK)"
+rejected "a check of two rules that is looser than one" \
+    "'behaviour_policy(GLOBAL LEAK FAIL)' 'behaviour_policy(GLOBAL CHECK clang-analyzer-unix.Malloc WARN)'" \
+    "behaviour_policy(GLOBAL CHECK clang-analyzer-unix.Malloc) is looser than behaviour_policy(GLOBAL LEAK), so it needs BECAUSE"
+rejected "a rule that is looser than a wider check" \
+    "'behaviour_policy(GLOBAL CHECK cppcheck-memleak FAIL)' 'behaviour_policy(PATHS test/* LEAK WARN)'" \
+    "behaviour_policy(PATHS test/* LEAK) is looser than behaviour_policy(GLOBAL CHECK cppcheck-memleak), so it needs BECAUSE"
+accepted "a check that is stricter than its rule" \
+    "'behaviour_preset(recommended)' 'behaviour_policy(GLOBAL CHECK cppcheck-memleak FAIL)' \
+     'behaviour_policy(PATHS test/* LEAK WARN)' 'behaviour_policy(PATHS test/* CHECK cppcheck-memleak FAIL)'"
+rejected "the same check under two names" \
+    "'behaviour_policy(GLOBAL CHECK -Wfloat-equal WARN)' \
+     'behaviour_policy(GLOBAL CHECK clang-diagnostic-float-equal FAIL)'" \
+    "behaviour_policy(GLOBAL CHECK clang-diagnostic-float-equal) has already been set"
+
+# What belongs to architecture is refused, with and without subsystems.
+rejected "a check of the size of functions" \
+    "'behaviour_policy(GLOBAL CHECK readability-function-size OFF BECAUSE \"r\")'" \
+    "behaviour_policy(GLOBAL CHECK readability-function-size): that is about how the code is organised. Use MAX_FUNCTION_LINES in arch_policy()"
+rejected "a check of loops of files" "'behaviour_policy(PATHS src/* CHECK dependency-loop WARN)'" \
+    "behaviour_policy(PATHS src/* CHECK dependency-loop): that is about how the code is organised. Use NO_FILE_LOOPS in arch_policy()"
+with_subsystems "a check of parameters in a subsystem" configure \
+    "'behaviour_policy(SUBSYSTEM wire CHECK bugprone-easily-swappable-parameters WARN)'" \
+    "that is about how the code is organised. Use SWAPPABLE_PARAMETERS in arch_policy()"
+
+# The order of the calls.
+rejected_after() {
+    check "policy: $1" configure "" "include_policies && policies 'behaviour_preset(recommended)' &&
+        last CMakeLists.txt '$2' && run_check() { :; }" "$3"
+}
+rejected_after "a policy after the analysis" "behaviour_policy(GLOBAL UNSAFE_CALL WARN)" \
+    "behaviour_policy(GLOBAL UNSAFE_CALL) has to come before add_static_analysis()"
+check "policy: a preset after the analysis" configure "" \
+    'last CMakeLists.txt "include(behaviour)
+behaviour_preset(recommended)" && run_check() { :; }' \
+    "behaviour_preset(recommended) has to come before add_static_analysis()"
+# Takes the call of add_static_analysis(), which ends the file, out.
+without_analysis='sed "/^add_static_analysis(/,\$d" CMakeLists.txt > rest && mv rest CMakeLists.txt &&
+    last CMakeLists.txt "include(behaviour)
+behaviour_preset(recommended)" && run_check() { :; }'
+check "policy: without the analysis" configure "" "$without_analysis" \
+    "There are behaviour policies, but add_static_analysis() is never called"
+check "policy: without the analysis, turned off" pass "-DBEHAVIOUR_ENFORCE=OFF" "$without_analysis"
+
+# ---- Which checks the policies run -------------------------------------------
+
+# chosen <name> <expected> <policies> <change> <patterns...>
+chosen() {
+    local kind=quick name=$1 expected=$2 text=$3 change=$4
+    shift 4
+    check "checks: $name" "$expected" "" "include_policies && policies $text && $change" "$@"
+}
+preset="'behaviour_preset(recommended)'"
+# The commands that the checks run.
+show_commands='afterwards() { cat build/build.ninja build/CMakeFiles/check-*.dir/build.make 2>/dev/null; }'
+
+# One defect for each rule that the preset has on.
+add_defects() {
+    replace src/scale.c "#include \"kit/scale.h\"" "#include \"kit/scale.h\"
+
+#include <stdlib.h>" && cat >> src/scale.c <<'EOF' &&
+
+int after_free(void);
+int after_free(void) {
+    int *value = calloc(1, sizeof *value);
+    if (!value) {
+        return 0;
+    }
+    free(value);
+    return *value;
+}
+
+int unset(void);
+int unset(void) {
+    int value;
+    return value;
+}
+
+int kept(void);
+int kept(void) {
+    const int *value = calloc(1, sizeof *value);
+    return value ? *value : 0;
+}
+
+int by_zero(int value);
+int by_zero(int value) { return value / 0; }
+
+int __reserved(void);
+EOF
+    cat >> src/label.cpp <<'EOF'
+
+int narrow(double value);
+int narrow(double value) { return value; }
+
+int pick(int value);
+int pick(int value) {
+    switch (value) {
+    case 1:
+        return 2;
+    case 2:
+        return 3;
+    }
+    return 0;
+}
+
+void swallow(const std::string &text);
+void swallow(const std::string &text) {
+    try {
+        static_cast<void>(std::stoi(text));
+    } catch (...) {
+    }
+}
+
+int doubled(int value);
+int doubled(int value) {
+    int twice = value * 2;
+    return twice;
+}
+
+std::size_t length(std::string text);
+std::size_t length(std::string text) { return text.size(); }
+
+#define DOUBLED(x) x * 2
+EOF
+}
+
+# The rules of the preset, each with the checks that report its defect.
+defect_checks=(
+    "MEMORY_ERROR|-Wanalyzer-use-after-free -Wuse-after-free= deallocret"
+    "UNINITIALISED|-Wuninitialized -Wanalyzer-use-of-uninitialized-value uninitvar"
+    "LEAK|-Wanalyzer-malloc-leak memleak"
+    "BAD_ARITHMETIC|-Wdiv-by-zero clang-diagnostic-division-by-zero zerodiv"
+    "LOSSY_CONVERSION|bugprone-narrowing-conversions,cppcoreguidelines-narrowing-conversions"
+    "MISSED_CASE|bugprone-switch-missing-default-case"
+    "IGNORED_FAILURE|bugprone-empty-catch"
+    "SUSPICIOUS_CODE|bugprone-macro-parentheses"
+    "MISSING_CONST|misc-const-correctness"
+    "WASTED_WORK|performance-unnecessary-value-param passedByValue"
+    "NOT_PORTABLE|bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp"
+)
+all_found=()
+for entry in "${defect_checks[@]}"; do
+    for name in ${entry#*|}; do all_found+=("$name]"); done
+done
+chosen "a defect of each rule" findings "$preset" add_defects "${all_found[@]}" "![clang-format]"
+for entry in "${defect_checks[@]}"; do
+    rule=${entry%%|*}
+    gone=()
+    for name in ${entry#*|}; do gone+=("!$name]"); done
+    other="[bugprone-narrowing-conversions,"
+    [[ $rule != LOSSY_CONVERSION ]] || other="[bugprone-macro-parentheses]"
+    chosen "$rule off" findings \
+        "$preset 'behaviour_policy(GLOBAL $rule OFF BECAUSE \"t\")'" add_defects "$other" "${gone[@]}"
+done
+
+chosen "what is on is run" pass "$preset" "$show_commands" \
+    "bugprone-use-after-move" "ANALYZER=ON" "!readability-function" \
+    "--suppress=variableScope" "--suppress=staticFunction" "!--suppress=memleak" \
+    "!--suppress=syntaxError" "!CHECK=flawfinder" "!CHECK=tidy-unlimited"
+chosen "what is off isn't run" pass \
+    "$preset 'behaviour_policy(GLOBAL MEMORY_ERROR OFF BECAUSE \"t\")' \
+     'behaviour_policy(GLOBAL LEAK OFF BECAUSE \"t\")'" "$show_commands" \
+    "!bugprone-use-after-move" "bugprone-macro-parentheses" "-Wno-analyzer-use-after-free" \
+    "-Wno-analyzer-malloc-leak" "--suppress=memleak" "--suppress=deallocret"
+chosen "nothing on" pass "'behaviour_policy(GLOBAL SANITIZED_TESTS FAIL)'" "add_defects && $show_commands" \
+    "No findings" "ANALYZER=OFF" "!CHECK=tidy-quick" "!CHECK=tidy-full"
+chosen "nothing on, and code that doesn't compile" findings \
+    "'behaviour_policy(GLOBAL SANITIZED_TESTS FAIL)'" "$broken" \
+    "src/scale.c:5: error: 'valeu' undeclared"
+chosen "a rule that is only on for some files" findings "'behaviour_policy(PATHS src/* LEAK WARN)'" \
+    add_defects "[memleak]" "[-Wanalyzer-malloc-leak]" "!deallocret]" "!bugprone-macro-parentheses"
+chosen "files that form a loop" findings "$preset" "$loop_in_c" "[dependency-loop]"
+
+copies='last src/scale.c "
+void copy(char *to, const char *from);
+void copy(char *to, const char *from) { strcpy(to, from); }" &&
+    replace src/scale.c "#include \"kit/scale.h\"" "#include \"kit/scale.h\"
+
+#include <string.h>"'
+chosen "no unsafe calls, no Flawfinder" pass "$preset" "$copies && $show_commands" \
+    "No findings" "!CHECK=flawfinder"
+chosen "unsafe calls" findings "$preset 'behaviour_policy(GLOBAL UNSAFE_CALL WARN)'" "$copies" \
+    "[flawfinder-strcpy]"
+chosen "one check of Flawfinder" findings \
+    "$preset 'behaviour_policy(GLOBAL CHECK flawfinder-strcpy WARN)'" "$copies" "[flawfinder-strcpy]"
+
+chosen "a check that is off" pass \
+    "$preset 'behaviour_policy(GLOBAL CHECK bugprone-macro-parentheses OFF BECAUSE \"t\")'" \
+    "$macro && $show_commands" "No findings" "!bugprone-macro-parentheses"
+style='last src/scale.c "
+int many(int value);
+int many(int value) { return value * 37; }
+
+int scoped(int value);
+int scoped(int value) {
+    int half;
+    if (value > 0) {
+        half = value / 2;
+        return half;
+    }
+    return 0;
+}"'
+chosen "style is off" pass "$preset" "$style" "No findings"
+chosen "style that is asked for" findings \
+    "$preset 'behaviour_policy(GLOBAL CHECK readability-magic-numbers WARN)' \
+     'behaviour_policy(GLOBAL CHECK cppcheck-variableScope WARN)'" "$style" \
+    "[readability-magic-numbers]" "[variableScope]"
+chosen "a warning of the compiler that is off" findings \
+    "$preset 'behaviour_policy(GLOBAL CHECK clang-diagnostic-unused-variable OFF BECAUSE \"t\")'" \
+    "$unused_in_c" "[unreadVariable]" "![-Wunused-variable]" "![clang-diagnostic-unused-variable]"
+
+# The files that the checks depend on are only written when what a tool runs changes,
+# and then the check sees what it did not before, also with Makefiles.
+recheck='written() {
+    for file in build/static-analysis/behaviour/*.txt; do
+        [[ ! $file -nt mark ]] || echo "$1: ${file##*/}"
+    done
+}
+afterwards() {
+    touch mark
+    policies "behaviour_preset(recommended)" \
+        "behaviour_policy(GLOBAL LEAK OFF BECAUSE \"another\")"
+    run_check
+    written "for a reason"
+    policies "behaviour_preset(recommended)"
+    run_check
+    written "for a level"
+}'
+chosen "a change of policy" findings \
+    "$preset 'behaviour_policy(GLOBAL LEAK OFF BECAUSE \"t\")'" "add_defects && $recheck" \
+    "!for a reason:" "for a level: cppcheck.txt" "for a level: compiler.txt" \
+    "[memleak]" "[-Wanalyzer-malloc-leak]"
+
+check "checks: conf/clang-tidy still chooses them" configure "" \
+    "add_policies && policies $preset && run_check() { :; }" \
+    "conf/clang-tidy has Checks, but the behaviour policies choose the checks"
+check "checks: conf/clang-tidy, with the policies turned off" findings "-DBEHAVIOUR_ENFORCE=OFF" \
+    "add_policies && policies $preset && $macro && kind=quick" "[bugprone-macro-parentheses]"
 
 finish
