@@ -1,0 +1,14 @@
+#!/bin/sh
+#
+# Adds what pre-commit has measured to the history, now that the commit is there.
+
+. "$(dirname "$0")/history.sh"
+
+pending=$(git rev-parse --absolute-git-dir)/cmakeitso-pending-note
+[ -f "$pending" ] || exit 0
+read -r tree <"$pending"
+tail -n +2 "$pending" >"$pending.lines"
+if [ "$tree" = "$(git rev-parse 'HEAD^{tree}')" ]; then
+    add_note "$tree" "$pending.lines" >&2
+fi
+rm -f "$pending" "$pending.lines"

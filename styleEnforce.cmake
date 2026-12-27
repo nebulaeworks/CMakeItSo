@@ -11,12 +11,14 @@ endif()
 # ENFORCE_STYLE(<dirs...>)
 #
 # Registers `format` (rewrites in place) and `format-check` (reports only,
-# non-zero exit on a diff) over every .cpp/.cc/.cxx/.h/.hpp file under each
-# given, project-relative directory, formatted against _ENFORCE_STYLE_FILE.
+# non-zero exit on a diff) over every .c/.cpp/.cc/.cxx/.h/.hpp file under
+# each given, project-relative directory, formatted against
+# _ENFORCE_STYLE_FILE.
 function(ENFORCE_STYLE)
     set(TO_FORMAT)
     foreach(DIR IN LISTS ARGN)
         file(GLOB_RECURSE DIR_FILES CONFIGURE_DEPENDS
+             "${CMAKE_SOURCE_DIR}/${DIR}/*.c"
              "${CMAKE_SOURCE_DIR}/${DIR}/*.cpp"
              "${CMAKE_SOURCE_DIR}/${DIR}/*.cc"
              "${CMAKE_SOURCE_DIR}/${DIR}/*.cxx"

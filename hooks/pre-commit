@@ -1,0 +1,44 @@
+#!/bin/sh
+#
+# Runs `check quick` and `check architecture` before each commit, if the project has
+# them (see gitHooks.cmake). post-commit then adds what was measured to the history.
+#
+# It checks the files on disk, as a copy of only what is being committed would
+# have to be checked from scratch each time. What it finds in files with nothing
+# staged doesn't stop the commit, but pre-push checks everything.
+
+here=$(dirname "$0")
+. "$here/history.sh"
+
+pending=$(git rev-parse --absolute-git-dir)/cmakeitso-pending-note
+rm -f "$pending" "$pending.lines"
+others=$(list_others)
+tree=
+if [ -n "$others" ]; then
+    echo "The check includes changes that are not in this commit:"
+    echo "$others" | sed 's/^/  /'
+else
+    # What is about to be committed is what is being checked.
+    tree=$(git write-tree)
+fi >&2
+
+# For `git commit <file>`, this isn't the usual one.
+index=$(git rev-parse --path-format=absolute --git-path index)
+# Git sets these for hooks, which would mislead it in other repositories.
+unset $(git rev-parse --local-env-vars)
+
+refused=
+"$here/../check" quick --if-used --staged "$index" >&2 || refused=--refused
+"$here/../check" architecture --if-used --staged "$index" --note "$pending.lines" \
+    --then "Nothing was committed." $refused >&2 || exit 1
+[ -z "$refused" ] || exit 1
+
+if [ -f "$pending.lines" ]; then
+    if [ -n "$tree" ]; then
+        { echo "$tree" && cat "$pending.lines"; } >"$pending"
+    else
+        echo "This commit isn't added to the metrics history, as the files on disk differ from it."
+    fi
+    rm -f "$pending.lines"
+fi >&2
+exit 0
