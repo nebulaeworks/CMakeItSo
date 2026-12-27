@@ -8,6 +8,12 @@ cmake_minimum_required(VERSION 3.24)
 # The report looks for "warning:" and "error:", which GCC would translate.
 set(ENV{LC_ALL} C)
 
+# With behaviour policies, what the report needs to know to leave out what is off.
+if(BEHAVIOUR)
+    include("${BEHAVIOUR}")
+    include("${CMAKE_CURRENT_LIST_DIR}/behaviourChecks.cmake")
+endif()
+
 # Takes the first line off TEXT_VAR and puts it in LINE_VAR. Code is full of
 # semicolons and brackets, which CMake's lists would split or join.
 function(take_line TEXT_VAR LINE_VAR)
@@ -116,7 +122,12 @@ function(check_compiler)
     # GCC's analyzer follows more of the code when it is optimized.
     set(ANALYZE_ARGS)
     if(TOOL STREQUAL "GNU")
-        set(ANALYZE_ARGS -O1 -fanalyzer)
+        set(ANALYZE_ARGS -O1)
+        # Behaviour policies can turn it off, or some of its warnings.
+        if(NOT "${ANALYZER}" STREQUAL "OFF")
+            string(REPLACE "," ";" OFF_OPTIONS "${ANALYZER_OFF}")
+            list(APPEND ANALYZE_ARGS -fanalyzer ${OFF_OPTIONS})
+        endif()
     endif()
     # check_dependencies() reads the object file.
     file(REMOVE "${RESULT}.o")
@@ -131,7 +142,10 @@ function(check_tidy)
     if(CONFIG)
         list(APPEND TIDY_ARGS "--config-file=${CONFIG}")
     endif()
-    if(CHECK STREQUAL "tidy-quick")
+    if(TIDY_CHECKS)
+        # The behaviour policies have chosen them, which replaces those of the file.
+        list(APPEND TIDY_ARGS "--checks=${TIDY_CHECKS}")
+    elseif(CHECK STREQUAL "tidy-quick")
         list(APPEND TIDY_ARGS "--checks=-clang-analyzer-*")
     elseif(CHECK STREQUAL "tidy-unlimited")
         list(APPEND TIDY_ARGS "--checks=-readability-function-*")
@@ -637,9 +651,34 @@ macro(find_unused_reviews)
     endwhile()
 endmacro()
 
+# Sets IS_OFF to whether the behaviour policies have turned off all that reports the
+# warning, whose tool is TOOL_OF_FILE if that is Cppcheck. What stops the code from being
+# checked stays, as does what no behaviour rule is about.
+macro(find_off)
+    if(SEVERITY STREQUAL "warning" AND MESSAGE MATCHES "\\[([^][]+)\\]$")
+        string(REPLACE "," ";" OFF_NAMES "${CMAKE_MATCH_1}")
+        set(IS_OFF TRUE)
+        foreach(OFF_NAME IN LISTS OFF_NAMES)
+            if(OFF_NAME MATCHES "^(tool-failed|syntaxError|preprocessorErrorDirective|clang-format|dependency-loop)$")
+                set(IS_OFF FALSE)
+                continue()
+            endif()
+            behaviour_normalise_check(CHECK_ID "${TOOL_OF_FILE}" "${OFF_NAME}")
+            behaviour_find_rule(CHECK_PLACE "${CHECK_ID}" "${MESSAGE}")
+            if("${CHECK_ID}" IN_LIST BEHAVIOUR_CHECK_NAMES)
+                if("${CHECK_ID}=${CHECK_PLACE}" IN_LIST BEHAVIOUR_ON_CHECKS)
+                    set(IS_OFF FALSE)
+                endif()
+            elseif("${CHECK_PLACE}" IN_LIST BEHAVIOUR_ON_RULES)
+                set(IS_OFF FALSE)
+            endif()
+        endforeach()
+    endif()
+endmacro()
+
 # Adds FINDING to the report, and in short to ERRORS or WARNINGS, unless it
-# has been seen before or reviewed. KEY is the finding without how its file came to be
-# included, which is all that differs when a header's finding is repeated.
+# has been seen before, is off or has been reviewed. KEY is the finding without how its
+# file came to be included, which is all that differs when a header's finding is repeated.
 #
 # A warning about a dependency's code is left out only if it doesn't mention
 # the project's code. A bad argument to memcpy(), for one, is reported in the
@@ -673,12 +712,19 @@ macro(finish_finding)
             endif()
         endif()
 
+        set(IS_OFF FALSE)
+        if(BEHAVIOUR)
+            find_off()
+        endif()
+
         set(IS_REVIEWED FALSE)
-        if(NOT LEAVE_OUT)
+        if(NOT LEAVE_OUT AND NOT IS_OFF)
             find_reviewed()
         endif()
 
-        if(LEAVE_OUT)
+        if(IS_OFF)
+            # The policies don't want to know about it.
+        elseif(LEAVE_OUT)
             math(EXPR LEFT_OUT_COUNT "${LEFT_OUT_COUNT} + 1")
             string(APPEND LEFT_OUT "${FINDING}\n")
         elseif(IS_REVIEWED)
@@ -743,6 +789,11 @@ function(report)
         set(KEY "")
         set(PENDING "")
         set(PENDING_KEY "")
+        # Cppcheck's names don't say whose they are.
+        set(TOOL_OF_FILE "")
+        if(RESULT_FILE STREQUAL "${BUILD_DIR}/static-analysis/cppcheck.txt")
+            set(TOOL_OF_FILE cppcheck)
+        endif()
         while(NOT TEXT STREQUAL "")
             take_line(TEXT LINE)
             if(LINE MATCHES "${INCLUDED_FROM}")

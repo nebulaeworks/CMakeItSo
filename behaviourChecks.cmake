@@ -325,13 +325,13 @@ set(_BEHAVIOUR_CHECKS_VARIABLE_ARRAY -Wvla -Wvla-cxx-extension)
 set(_BEHAVIOUR_CHECKS_MAX_STACK_BYTES -Wframe-larger-than)
 
 # What neither side reports, unless a project asks for it. The last few clang-tidy ones
-# report a lot in good code.
+# report a lot in good code, and some families are for one platform or library.
 set(_BEHAVIOUR_CHECKS_STYLE
     -Wanalyzer-symbol-too-complex -Wanalyzer-too-complex
-    abseil-* altera-* boost-*
+    abseil-* altera-* android-* boost-*
     bugprone-signed-bitwise
     cert-dcl03-c cert-dcl16-c cert-dcl50-cpp cert-err52-cpp cert-int09-c
-    clang-format
+    clang-format concurrency-*
     cppcheck-cstyleCast cppcheck-funcArgNamesDifferent cppcheck-functionStatic
     cppcheck-missingOverride cppcheck-noExplicitConstructor cppcheck-redundantContinue
     cppcheck-redundantIfRemove cppcheck-redundantInitialization
@@ -339,13 +339,13 @@ set(_BEHAVIOUR_CHECKS_STYLE
     cppcheck-unusedStructMember cppcheck-useStandardLibrary cppcheck-useStlAlgorithm
     cppcheck-uselessOverride cppcheck-variableScope
     cppcoreguidelines-*
-    fuchsia-* google-* hicpp-* llvm-* llvmlibc-*
+    darwin-* fuchsia-* google-* hicpp-* linuxkernel-* llvm-* llvmlibc-*
     misc-explicit-constructor misc-include-cleaner misc-multiple-inheritance
     misc-non-private-member-variables-in-classes
     misc-override-with-different-visibility misc-static-assert
     misc-uniqueptr-reset-release misc-unused-alias-decls misc-unused-using-decls
     misc-use-anonymous-namespace
-    modernize-*
+    modernize-* mpi-* objc-* openmp-*
     performance-enum-size
     portability-avoid-pragma-once
     readability-*
