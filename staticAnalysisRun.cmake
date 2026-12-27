@@ -8,10 +8,11 @@ cmake_minimum_required(VERSION 3.24)
 # The report looks for "warning:" and "error:", which GCC would translate.
 set(ENV{LC_ALL} C)
 
-# With behaviour policies, what the report needs to know to leave out what is off.
+# With behaviour policies, what the report needs to give each finding its level.
 if(BEHAVIOUR)
-    include("${BEHAVIOUR}")
+    include("${CMAKE_CURRENT_LIST_DIR}/behaviour.cmake")
     include("${CMAKE_CURRENT_LIST_DIR}/behaviourChecks.cmake")
+    include("${BEHAVIOUR}")
 endif()
 
 # Takes the first line off TEXT_VAR and puts it in LINE_VAR. Code is full of
@@ -607,6 +608,8 @@ macro(find_reviewed)
         string(REPLACE "," ";" CHECK_NAMES "${CMAKE_MATCH_1}")
     endif()
     list(REMOVE_ITEM CHECK_NAMES tool-failed clang-diagnostic-error syntaxError)
+    # An entry can also have the name that a finding with a level is printed with.
+    list(APPEND CHECK_NAMES ${TAGS})
     string(REGEX MATCH "^(.*):([0-9]+)$" MATCHED_PLACE "${PLACE}")
     set(REVIEW_FILE "${CMAKE_MATCH_1}")
     set(REVIEW_LINE "${CMAKE_MATCH_2}")
@@ -651,34 +654,93 @@ macro(find_unused_reviews)
     endwhile()
 endmacro()
 
-# Sets IS_OFF to whether the behaviour policies have turned off all that reports the
-# warning, whose tool is TOOL_OF_FILE if that is Cppcheck. What stops the code from being
-# checked stays, as does what no behaviour rule is about.
-macro(find_off)
-    if(SEVERITY STREQUAL "warning" AND MESSAGE MATCHES "\\[([^][]+)\\]$")
-        string(REPLACE "," ";" OFF_NAMES "${CMAKE_MATCH_1}")
-        set(IS_OFF TRUE)
-        foreach(OFF_NAME IN LISTS OFF_NAMES)
-            if(OFF_NAME MATCHES "^(tool-failed|syntaxError|preprocessorErrorDirective|clang-format|dependency-loop)$")
-                set(IS_OFF FALSE)
-                continue()
-            endif()
-            behaviour_normalise_check(CHECK_ID "${TOOL_OF_FILE}" "${OFF_NAME}")
+# With behaviour policies, what a finding is worth depends on its rule and on the place
+# that it is about. Sets FOUND_LEVEL to FAIL, WARN, INFO or OFF, FOUND_LABEL to what the
+# finding goes by, which is its rule, and TAGS to the names of its checks, as CHECK takes
+# them. The tool is TOOL_OF_FILE if that is Cppcheck. FOUND_LEVEL stays empty for what the
+# policies have no say in: what stops the code from being checked, formatting and loops of
+# files.
+macro(find_level)
+    set(WRITTEN_TAGS)
+    if(MESSAGE MATCHES "\\[([^][]+)\\]$")
+        string(REPLACE "," ";" WRITTEN_TAGS "${CMAKE_MATCH_1}")
+    endif()
+    # clang-tidy's file can have it call warnings errors, and -Werror does that to what
+    # GCC's analyzer finds, which the build doesn't run. Neither keeps the code from
+    # compiling.
+    set(IS_WARNING FALSE)
+    if(SEVERITY STREQUAL "warning" OR "-warnings-as-errors" IN_LIST WRITTEN_TAGS
+       OR "${WRITTEN_TAGS}" MATCHES "^-Werror=analyzer-")
+        set(IS_WARNING TRUE)
+    endif()
+    list(REMOVE_ITEM WRITTEN_TAGS -warnings-as-errors)
+    set(EXEMPT_TAGS ${WRITTEN_TAGS})
+    list(FILTER EXEMPT_TAGS INCLUDE REGEX
+        "^(tool-failed|syntaxError|preprocessorErrorDirective|clang-format|dependency-loop)$")
+    if(IS_WARNING AND NOT "${WRITTEN_TAGS}" STREQUAL "" AND "${EXEMPT_TAGS}" STREQUAL "")
+        set(LEVELS OFF INFO WARN FAIL)
+        set(FOUND_RANK -1)
+        string(REGEX REPLACE ":[0-9]+$" "" PLACE_FILE "${PLACE}")
+        foreach(TAG IN LISTS WRITTEN_TAGS)
+            behaviour_normalise_check(CHECK_ID "${TOOL_OF_FILE}" "${TAG}")
             behaviour_find_rule(CHECK_PLACE "${CHECK_ID}" "${MESSAGE}")
-            if("${CHECK_ID}" IN_LIST BEHAVIOUR_CHECK_NAMES)
-                if("${CHECK_ID}=${CHECK_PLACE}" IN_LIST BEHAVIOUR_ON_CHECKS)
-                    set(IS_OFF FALSE)
+            list(APPEND TAGS "${CHECK_ID}")
+            # Only CHECK can turn on what is style or about architecture.
+            set(TAG_RULE "${CHECK_PLACE}")
+            if("${TAG_RULE}" MATCHES "^(STYLE$|ARCHITECTURE)")
+                set(TAG_RULE "")
+            endif()
+            # A file tends to have many findings of a kind.
+            string(SHA1 LEVEL_KEY "${TAG_RULE}|${CHECK_ID}|${PLACE_FILE}")
+            if(NOT DEFINED "LEVEL_AT_${LEVEL_KEY}")
+                _behaviour_find_level(IS "${TAG_RULE}" "${CHECK_ID}" "${PLACE_FILE}")
+                set("LEVEL_AT_${LEVEL_KEY}" ${IS_LEVEL})
+            endif()
+            # The strictest of them holds.
+            list(FIND LEVELS "${LEVEL_AT_${LEVEL_KEY}}" RANK)
+            if(RANK GREATER FOUND_RANK)
+                set(FOUND_RANK ${RANK})
+                set(FOUND_LEVEL "${LEVEL_AT_${LEVEL_KEY}}")
+                set(FOUND_LABEL "${CHECK_ID}")
+                if(NOT "${TAG_RULE}" STREQUAL "")
+                    string(TOLOWER "${TAG_RULE}" FOUND_LABEL)
+                    string(REPLACE "_" "-" FOUND_LABEL "${FOUND_LABEL}")
                 endif()
-            elseif("${CHECK_PLACE}" IN_LIST BEHAVIOUR_ON_RULES)
-                set(IS_OFF FALSE)
             endif()
         endforeach()
+        list(REMOVE_DUPLICATES TAGS)
+    endif()
+endmacro()
+
+# Gives a finding that has a level the severity, the message and the first line that go
+# with it: the names of its checks after the text, and then its rule.
+macro(apply_level)
+    set(SEVERITY note)
+    if("${FOUND_LEVEL}" STREQUAL "FAIL")
+        set(SEVERITY error)
+    elseif("${FOUND_LEVEL}" STREQUAL "WARN")
+        set(SEVERITY warning)
+    endif()
+    list(JOIN TAGS ", " SUFFIX)
+    if("${SUFFIX}" STREQUAL "${FOUND_LABEL}")
+        set(SUFFIX " [${FOUND_LABEL}]")
+    else()
+        set(SUFFIX " (${SUFFIX}) [${FOUND_LABEL}]")
+    endif()
+    string(REGEX REPLACE " *\\[[^][]*\\]$" "" MESSAGE "${MESSAGE}")
+    string(APPEND MESSAGE "${SUFFIX}")
+    if(START MATCHES "${FINDING_START}")
+        set(NEW_START "${CMAKE_MATCH_1}:${CMAKE_MATCH_2}${CMAKE_MATCH_3}: ${SEVERITY}: ")
+        string(REGEX REPLACE " *\\[[^][]*\\]$" "" START_TEXT "${CMAKE_MATCH_5}")
+        string(APPEND NEW_START "${START_TEXT}${SUFFIX}")
+        string(REPLACE "${START}" "${NEW_START}" FINDING "${FINDING}")
     endif()
 endmacro()
 
 # Adds FINDING to the report, and in short to ERRORS or WARNINGS, unless it
-# has been seen before, is off or has been reviewed. KEY is the finding without how its
-# file came to be included, which is all that differs when a header's finding is repeated.
+# has been seen before, is off or has been reviewed. A note is only counted, and kept in
+# NOTES for the report. KEY is the finding without how its file came to be included, which
+# is all that differs when a header's finding is repeated.
 #
 # A warning about a dependency's code is left out only if it doesn't mention
 # the project's code. A bad argument to memcpy(), for one, is reported in the
@@ -712,23 +774,31 @@ macro(finish_finding)
             endif()
         endif()
 
-        set(IS_OFF FALSE)
+        set(FOUND_LEVEL "")
+        set(TAGS)
         if(BEHAVIOUR)
-            find_off()
+            find_level()
         endif()
 
         set(IS_REVIEWED FALSE)
-        if(NOT LEAVE_OUT AND NOT IS_OFF)
+        if(NOT LEAVE_OUT AND NOT "${FOUND_LEVEL}" STREQUAL "OFF")
             find_reviewed()
         endif()
+        # After the review, which goes by the names as the tool has them.
+        if("${FOUND_LEVEL}" MATCHES "^(FAIL|WARN|INFO)$")
+            apply_level()
+        endif()
 
-        if(IS_OFF)
+        if("${FOUND_LEVEL}" STREQUAL "OFF")
             # The policies don't want to know about it.
         elseif(LEAVE_OUT)
             math(EXPR LEFT_OUT_COUNT "${LEFT_OUT_COUNT} + 1")
             string(APPEND LEFT_OUT "${FINDING}\n")
         elseif(IS_REVIEWED)
             string(APPEND REVIEWED_FINDINGS "${FINDING}\n")
+        elseif("${FOUND_LEVEL}" STREQUAL "INFO")
+            math(EXPR NOTE_COUNT "${NOTE_COUNT} + 1")
+            string(APPEND NOTES "${FINDING}\n")
         else()
             math(EXPR COUNT "${COUNT} + 1")
             string(APPEND FINDINGS "${FINDING}\n")
@@ -761,11 +831,12 @@ endmacro()
 
 # Prints every finding once, then the highest of each metric, and fails if
 # there are any findings. The same goes to <REPORT>-report.txt, with what was
-# left out or reviewed.
+# left out or reviewed, and the notes, of which only the number is printed.
 #
-# <REPORT>-summary.txt is for the check script: the number of findings and of
-# warnings left out, and where reviewed findings go, then the findings with
-# the errors first. Each takes one line, or more if the others are indented.
+# <REPORT>-summary.txt is for the check script: the number of findings, with
+# /<number of notes> if there are any, the number of warnings left out, and where
+# reviewed findings go, then the findings with the errors first. Each takes one
+# line, or more if the others are indented.
 # The script sets STATIC_ANALYSIS_QUIET, to have nothing printed and only real
 # failures fail.
 function(report)
@@ -780,6 +851,8 @@ function(report)
     set(LEFT_OUT_COUNT 0)
     set(LEFT_OUT "")
     set(REVIEWED_FINDINGS "")
+    set(NOTE_COUNT 0)
+    set(NOTES "")
     read_reviewed()
     foreach(RESULT_FILE IN LISTS RESULT_FILES)
         file(READ "${RESULT_FILE}" TEXT)
@@ -824,8 +897,20 @@ function(report)
     endif()
 
     highest_metrics(HIGHEST)
-    file(WRITE "${REPORT}-summary.txt" "${COUNT} ${LEFT_OUT_COUNT} ${REVIEWED_NAME}\n${ERRORS}${WARNINGS}")
+    set(COUNTS ${COUNT})
+    set(NOTES_LINE "")
+    if(NOTE_COUNT GREATER 0)
+        string(APPEND COUNTS "/${NOTE_COUNT}")
+        set(NOTES_LINE "${NOTE_COUNT} notes, listed in ${REPORT}-report.txt")
+        if(NOTE_COUNT EQUAL 1)
+            string(REPLACE " notes," " note," NOTES_LINE "${NOTES_LINE}")
+        endif()
+    endif()
+    file(WRITE "${REPORT}-summary.txt" "${COUNTS} ${LEFT_OUT_COUNT} ${REVIEWED_NAME}\n${ERRORS}${WARNINGS}")
     set(REPORT_TEXT "${FINDINGS}${HIGHEST}\n")
+    if(NOTES)
+        string(APPEND REPORT_TEXT "\nNotes, as the behaviour policies have these at INFO:\n\n${NOTES}")
+    endif()
     if(REVIEWED_FINDINGS)
         string(APPEND REPORT_TEXT "\nReviewed, as ${REVIEWED_NAME} says:\n\n${REVIEWED_FINDINGS}")
     endif()
@@ -838,6 +923,9 @@ function(report)
         return()
     endif()
     message(NOTICE "${FINDINGS}${HIGHEST}")
+    if(NOTES_LINE)
+        message(NOTICE "${NOTES_LINE}")
+    endif()
     if(LEFT_OUT_COUNT GREATER 0)
         message(NOTICE "Left out ${LEFT_OUT_COUNT} warnings about dependencies' code: ${REPORT}-report.txt")
     endif()

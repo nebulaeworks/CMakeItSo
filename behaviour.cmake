@@ -23,6 +23,10 @@
 # have Checks. Only the policies of the top-level project count. -DBEHAVIOUR_ENFORCE=OFF
 # turns them off.
 #
+# The report gives each finding the level that holds at the place that it is about, which
+# for a header is its own: FAIL makes it an error, WARN a warning and INFO a note, which
+# is only counted. What is OFF there is left out.
+#
 # The rules, and what behaviour_preset(recommended) sets them to:
 #
 #   WARN  MEMORY_ERROR, UNINITIALISED, LEAK, BAD_ARITHMETIC, LOSSY_CONVERSION,
@@ -415,7 +419,11 @@ function(_behaviour_find_groups OUT_VAR SUBSYSTEM)
         foreach(GROUP IN LISTS GROUPS)
             get_property(NAMES GLOBAL PROPERTY "_ARCH_GROUP_${GROUP}_SUBSYSTEMS")
             if(NAMES)
-                _arch_expand(MEMBERS ${NAMES})
+                # The report has no _arch_expand(), and gets the names written out.
+                set(MEMBERS ${NAMES})
+                if(COMMAND _arch_expand)
+                    _arch_expand(MEMBERS ${NAMES})
+                endif()
                 if("${SUBSYSTEM}" IN_LIST MEMBERS)
                     list(APPEND FOUND ${GROUP})
                 endif()
@@ -585,8 +593,8 @@ endfunction()
 #   <PREFIX>_ANALYZER_OFF  the options that turn off those of its warnings that aren't
 #                          wanted
 #   <PREFIX>_CPPCHECK_OFF  the checks of Cppcheck that aren't wanted
-# and writes what the report needs to know to the file SETTINGS. GCC is the C compiler if
-# it is GCC, and else empty. Which checks there are, the tools say themselves.
+# and has what the report needs to know written to the file SETTINGS. GCC is the C compiler
+# if it is GCC, and else empty. Which checks there are, the tools say themselves.
 function(_behaviour_find_tool_checks PREFIX TIDY CPPCHECK GCC SETTINGS)
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
 
@@ -637,37 +645,68 @@ function(_behaviour_find_tool_checks PREFIX TIDY CPPCHECK GCC SETTINGS)
         endif()
     endforeach()
 
-    # For the report: the rules that are on somewhere, the checks that have a CHECK, and
-    # for those, the rules that they are on for.
-    set(ON_RULES)
-    foreach(RULE_NAME IN LISTS _BEHAVIOUR_RULES)
-        _behaviour_is_wanted(IS_WANTED ${RULE_NAME} "")
-        if(IS_WANTED)
-            list(APPEND ON_RULES ${RULE_NAME})
-        endif()
-    endforeach()
-    get_property(CHECK_NAMES GLOBAL PROPERTY _BEHAVIOUR_CHECK_NAMES)
-    list(REMOVE_DUPLICATES CHECK_NAMES)
-    set(ON_CHECKS)
-    foreach(NAME IN LISTS CHECK_NAMES)
-        _behaviour_find_places(PLACES "${NAME}")
-        foreach(PLACE IN LISTS PLACES)
-            _behaviour_is_wanted(IS_WANTED ${PLACE} "${NAME}")
-            if(IS_WANTED)
-                list(APPEND ON_CHECKS "${NAME}=${PLACE}")
-            endif()
-        endforeach()
-    endforeach()
-    file(CONFIGURE OUTPUT "${SETTINGS}" @ONLY CONTENT
-"set(BEHAVIOUR_ON_RULES [==[@ON_RULES@]==])
-set(BEHAVIOUR_CHECK_NAMES [==[@CHECK_NAMES@]==])
-set(BEHAVIOUR_ON_CHECKS [==[@ON_CHECKS@]==])
-")
+    # Not all of the subsystems may be there yet, so it is written later.
+    _behaviour_set(SETTINGS_FILE "${SETTINGS}")
 
     set(${PREFIX}_TIDY "${TIDY_CHECKS}" PARENT_SCOPE)
     set(${PREFIX}_ANALYZER ${ANALYZER} PARENT_SCOPE)
     set(${PREFIX}_ANALYZER_OFF "${ANALYZER_OFF}" PARENT_SCOPE)
     set(${PREFIX}_CPPCHECK_OFF "${CPPCHECK_OFF}" PARENT_SCOPE)
+endfunction()
+
+# ---- What the report needs ---------------------------------------------------
+
+# Writes what _behaviour_find_level() reads to the file that the report includes. The
+# report runs as `cmake -P`, which knows nothing of the project, so the subsystems and
+# groups are written out as well.
+function(_behaviour_write_settings)
+    _behaviour_get(SETTINGS SETTINGS_FILE)
+    if("${SETTINGS}" STREQUAL "")
+        return()
+    endif()
+
+    set(PROPERTIES _BEHAVIOUR_PATTERNS _ARCH_SUBSYSTEMS _ARCH_GROUPS)
+    foreach(RULE_NAME IN LISTS _BEHAVIOUR_RULES)
+        list(APPEND PROPERTIES _BEHAVIOUR_PRESET_${RULE_NAME})
+    endforeach()
+    _behaviour_get(COUNT COUNT)
+    if(COUNT)
+        foreach(NUMBER RANGE 1 ${COUNT})
+            foreach(KEY SCOPE NAME SUBJECT)
+                _behaviour_get(${KEY} "POLICY_${NUMBER}_${KEY}")
+            endforeach()
+            list(APPEND PROPERTIES "_BEHAVIOUR_SET_${SCOPE}_${NAME}_${SUBJECT}")
+            foreach(KEY IN LISTS _BEHAVIOUR_KEYS ITEMS BECAUSE INSTEAD)
+                list(APPEND PROPERTIES "_BEHAVIOUR_POLICY_${NUMBER}_${KEY}")
+            endforeach()
+        endforeach()
+    endif()
+    get_property(SUBSYSTEMS GLOBAL PROPERTY _ARCH_SUBSYSTEMS)
+    foreach(SUBSYSTEM IN LISTS SUBSYSTEMS)
+        foreach(KEY ENFORCED PUBLIC_HEADERS SHARED_HEADERS SOURCES)
+            list(APPEND PROPERTIES "_ARCH_${KEY}_${SUBSYSTEM}")
+        endforeach()
+    endforeach()
+
+    set(TEXT "set(CMAKE_SOURCE_DIR [=====[${CMAKE_SOURCE_DIR}]=====])\n")
+    string(APPEND TEXT "set(CMAKE_BINARY_DIR [=====[${CMAKE_BINARY_DIR}]=====])\n")
+    foreach(PROPERTY IN LISTS PROPERTIES)
+        get_property(VALUE GLOBAL PROPERTY "${PROPERTY}")
+        if(NOT "${VALUE}" STREQUAL "")
+            string(APPEND TEXT
+                "set_property(GLOBAL PROPERTY [=====[${PROPERTY}]=====] [=====[${VALUE}]=====])\n")
+        endif()
+    endforeach()
+    get_property(GROUPS GLOBAL PROPERTY _ARCH_GROUPS)
+    foreach(GROUP IN LISTS GROUPS)
+        get_property(NAMES GLOBAL PROPERTY "_ARCH_GROUP_${GROUP}_SUBSYSTEMS")
+        if(NAMES)
+            _arch_expand(MEMBERS ${NAMES})
+            string(APPEND TEXT
+                "set_property(GLOBAL PROPERTY _ARCH_GROUP_${GROUP}_SUBSYSTEMS [=====[${MEMBERS}]=====])\n")
+        endif()
+    endforeach()
+    file(WRITE "${SETTINGS}" "${TEXT}")
 endfunction()
 
 # ---- Once the project has been read ------------------------------------------
@@ -846,6 +885,7 @@ function(_behaviour_finish)
     if(NOT IS_ADDED)
         message(FATAL_ERROR "There are behaviour policies, but add_static_analysis() is never called, so nothing would check them")
     endif()
+    _behaviour_write_settings()
     _behaviour_find_subsystems(SUBSYSTEMS)
     get_property(GROUPS GLOBAL PROPERTY _ARCH_GROUPS)
     _behaviour_get(COUNT COUNT)
