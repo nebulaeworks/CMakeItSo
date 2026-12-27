@@ -47,7 +47,8 @@ endmacro()
 function(find_checked OUT_VAR RULE)
     set(FOUND)
     foreach(FILE IN LISTS FILES)
-        if(NOT "${${RULE}_${OWNER_${FILE}}_LEVEL}" MATCHES "^(OFF)?$")
+        _arch_policy_in(POLICY "${RULE}_${OWNER_${FILE}}" ${RULE} "${FILE}")
+        if(NOT "${${POLICY}_LEVEL}" MATCHES "^(OFF)?$")
             list(APPEND FOUND "${FILE}")
         endif()
     endforeach()
@@ -56,26 +57,27 @@ endfunction()
 
 # ---- Names and places --------------------------------------------------------
 
-# Sets PATTERN and SHOWN to the patterns of RULE for the caller's OWNER, as a regular
-# expression and as they are shown.
-macro(find_pattern RULE)
-    if(NOT DEFINED PATTERN_${RULE}_${OWNER})
-        _arch_name_pattern(PATTERN_${RULE}_${OWNER} IGNORED "${OWNER}" "${LIBRARY_${OWNER}}"
-            ${${RULE}_${OWNER}_LIMIT})
+# Sets POLICY to the one of RULE that holds in FILE, whose owner is the caller's OWNER,
+# and PATTERN and SHOWN to its patterns, as a regular expression and as they are shown.
+macro(find_pattern RULE FILE)
+    _arch_policy_in(POLICY "${RULE}_${OWNER}" ${RULE} "${FILE}")
+    if(NOT DEFINED PATTERN_OF_${POLICY})
+        _arch_name_pattern(PATTERN_OF_${POLICY} IGNORED "${OWNER}" "${LIBRARY_${OWNER}}"
+            ${${POLICY}_LIMIT})
     endif()
-    set(PATTERN "${PATTERN_${RULE}_${OWNER}}")
-    list(JOIN ${RULE}_${OWNER}_LIMIT " or " SHOWN)
+    set(PATTERN "${PATTERN_OF_${POLICY}}")
+    list(JOIN ${POLICY}_LIMIT " or " SHOWN)
 endmacro()
 
 macro(check_file_names)
     find_checked(CHECKED FILE_NAMES)
     foreach(FILE IN LISTS CHECKED)
         set(OWNER "${OWNER_${FILE}}")
-        find_pattern(FILE_NAMES)
+        find_pattern(FILE_NAMES "${FILE}")
         cmake_path(GET FILE FILENAME ITEM)
         cmake_path(RELATIVE_PATH FILE BASE_DIRECTORY "${SOURCE_DIR}")
         if(NOT "${ITEM}" MATCHES "${PATTERN}")
-            add_record(FILE_NAMES_${OWNER} FILE_NAMES ${OWNER} "${FILE}" "${FILE}:1"
+            add_record(${POLICY} FILE_NAMES ${OWNER} "${FILE}" "${FILE}:1"
                 "${ITEM} doesn't fit how the files of ${OWNER} are called: ${SHOWN}"
                 "a name that breaks the pattern is hard to guess, and looks as if it meant something."
                 "Rename it."
@@ -89,14 +91,14 @@ macro(check_paths RULE WHAT)
     find_checked(CHECKED ${RULE})
     foreach(FILE IN LISTS CHECKED)
         set(OWNER "${OWNER_${FILE}}")
-        find_pattern(${RULE})
+        find_pattern(${RULE} "${FILE}")
         set(KINDS ${ARGN})
         if(NOT "${KIND_${FILE}}" IN_LIST KINDS)
             continue()
         endif()
         cmake_path(RELATIVE_PATH FILE BASE_DIRECTORY "${SOURCE_DIR}")
         if(NOT "${FILE}" MATCHES "${PATTERN}")
-            add_record(${RULE}_${OWNER} ${RULE} ${OWNER} "${FILE}" "${FILE}:1"
+            add_record(${POLICY} ${RULE} ${OWNER} "${FILE}" "${FILE}:1"
                 "this isn't where the ${WHAT} of ${OWNER} are: ${SHOWN}"
                 "whoever looks for it there won't find it, and may write it again."
                 "Move it there."
@@ -345,7 +347,9 @@ macro(check_copies)
     find_checked(CHECKED MAX_COPIED_LINES)
     set(LIMITS)
     foreach(FILE IN LISTS CHECKED)
-        list(APPEND LIMITS "${MAX_COPIED_LINES_${OWNER_${FILE}}_LIMIT}")
+        _arch_policy_in("POLICY_OF_${FILE}" "MAX_COPIED_LINES_${OWNER_${FILE}}" MAX_COPIED_LINES
+            "${FILE}")
+        list(APPEND LIMITS "${${POLICY_OF_${FILE}}_LIMIT}")
     endforeach()
     if(LIMITS)
         list(SORT LIMITS COMPARE NATURAL)
@@ -360,11 +364,13 @@ macro(check_copies)
         set(FILE "${FILE_${AT}}")
         set(FROM_FILE "${FILE_${FROM}}")
         set(OWNER "${OWNER_${FILE}}")
-        set(LIMIT "${MAX_COPIED_LINES_${OWNER}_LIMIT}")
-        set(FROM_OWNER "${OWNER_${FROM_FILE}}")
-        if("${MAX_COPIED_LINES_${FROM_OWNER}_LIMIT}" LESS LIMIT)
-            set(OWNER "${FROM_OWNER}")
-            set(LIMIT "${MAX_COPIED_LINES_${OWNER}_LIMIT}")
+        set(POLICY "${POLICY_OF_${FILE}}")
+        set(LIMIT "${${POLICY}_LIMIT}")
+        set(FROM_POLICY "${POLICY_OF_${FROM_FILE}}")
+        if("${${FROM_POLICY}_LIMIT}" LESS LIMIT)
+            set(OWNER "${OWNER_${FROM_FILE}}")
+            set(POLICY "${FROM_POLICY}")
+            set(LIMIT "${${POLICY}_LIMIT}")
         endif()
         set(TOTAL 0)
         set(PIECE_COUNT 0)
@@ -392,7 +398,7 @@ macro(check_copies)
             set(BOTH "${FILE}")
         endif()
         foreach(KEY LEVEL LIMIT HARD_LEVEL HARD_LIMIT WHY INSTEAD)
-            set(COPIES_${KEY} "${MAX_COPIED_LINES_${OWNER}_${KEY}}")
+            set(COPIES_${KEY} "${${POLICY}_${KEY}}")
         endforeach()
         _arch_raise(COPIES ${LONGEST_${PAIR}})
         set(LIMIT "${COPIES_LIMIT}")
@@ -505,7 +511,9 @@ endmacro()
 # Reports that ITEM is there twice, as FIRST and SECOND. HOW they compare.
 macro(add_repeated HOW)
     find_both()
-    add_record(REPEATED_DEFINITION_${OWNER} REPEATED_DEFINITION ${OWNER} "${ITEM}" "${PLACE}"
+    string(REGEX REPLACE ":[0-9]+$" "" SECOND_FILE "${PLACE}")
+    _arch_policy_in(POLICY "REPEATED_DEFINITION_${OWNER}" REPEATED_DEFINITION "${SECOND_FILE}")
+    add_record(${POLICY} REPEATED_DEFINITION ${OWNER} "${ITEM}" "${PLACE}"
         "${ITEM} is defined here and at ${FROM_PLACE}, ${HOW}"
         "a change to one of them is easily forgotten in the other, and then they silently disagree."
         "Define it once, in a header of the subsystem that decides about it, and include that."

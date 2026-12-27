@@ -368,6 +368,139 @@ function(classify OWNER_VAR KIND_VAR PATH)
     set(${KIND_VAR} "${KIND}" PARENT_SCOPE)
 endfunction()
 
+# ---- Policies for paths ------------------------------------------------------
+#
+# The pattern of a PATHS policy is relative to the project, and may end in *, which
+# also matches /. arch_policy() and behaviour_policy() both use these.
+
+# Stops if PATTERN can't be one. CALL is the policy that has it, and NEXT what comes
+# after it there.
+function(_arch_check_pattern CALL PATTERN NEXT)
+    if("${NEXT}" MATCHES "[*/]")
+        message(FATAL_ERROR "${CALL}: PATHS takes one pattern. Give ${NEXT} a policy of its own.")
+    elseif("${PATTERN}" MATCHES "[*].")
+        message(FATAL_ERROR "${CALL}: a pattern can only have * at its end")
+    elseif(IS_ABSOLUTE "${PATTERN}" OR "${PATTERN}" MATCHES "(^|/)[.][.](/|$)")
+        message(FATAL_ERROR "${CALL}: a pattern is relative to the project, and stays in it")
+    elseif("${PATTERN}" MATCHES "/$")
+        message(FATAL_ERROR "${CALL}: that is a directory, so write ${PATTERN}* for what is in it")
+    endif()
+endfunction()
+
+# Sets OUT_VAR to whether PATTERN matches PATH, which is relative to the project.
+function(_arch_path_covers OUT_VAR PATTERN PATH)
+    set(${OUT_VAR} FALSE PARENT_SCOPE)
+    if("${PATTERN}" MATCHES "^(.*)[*]$")
+        string(FIND "${PATH}" "${CMAKE_MATCH_1}" AT)
+        if(AT EQUAL 0)
+            set(${OUT_VAR} TRUE PARENT_SCOPE)
+        endif()
+    elseif("${PATTERN}" STREQUAL "${PATH}")
+        set(${OUT_VAR} TRUE PARENT_SCOPE)
+    endif()
+endfunction()
+
+# Sets OUT_VAR to the longest of the patterns after it, or to nothing if there are none.
+# A whole path is longer than the same text with * after it.
+function(_arch_find_longest OUT_VAR)
+    set(BEST "")
+    set(BEST_LENGTH -1)
+    foreach(PATTERN IN LISTS ARGN)
+        string(REGEX REPLACE "[*]$" "" TEXT "${PATTERN}")
+        string(LENGTH "${TEXT}" LENGTH)
+        math(EXPR LENGTH "2 * ${LENGTH}")
+        if("${TEXT}" STREQUAL "${PATTERN}")
+            math(EXPR LENGTH "${LENGTH} + 1")
+        endif()
+        if(LENGTH GREATER BEST_LENGTH)
+            set(BEST "${PATTERN}")
+            set(BEST_LENGTH ${LENGTH})
+        endif()
+    endforeach()
+    set(${OUT_VAR} "${BEST}" PARENT_SCOPE)
+endfunction()
+
+# Sets OUT_VAR to the owners of the files that PATTERN can match, with "-" for those of
+# no single one. OWNED_FILES and OWNED_DIRS are the files and directories that classify()
+# knows of.
+function(_arch_find_reach OUT_VAR PATTERN)
+    string(REGEX REPLACE "[*]$" "" START "${PATTERN}")
+    set(PLACES "${SOURCE_DIR}/${START}")
+    if(NOT "${START}" STREQUAL "${PATTERN}")
+        # Some file that starts like this, and what is further in.
+        set(PLACES "${SOURCE_DIR}/${START}x")
+        foreach(PLACE IN LISTS OWNED_DIRS OWNED_FILES)
+            cmake_path(RELATIVE_PATH PLACE BASE_DIRECTORY "${SOURCE_DIR}"
+                OUTPUT_VARIABLE RELATIVE)
+            if(PLACE IN_LIST OWNED_DIRS)
+                string(APPEND RELATIVE "/")
+                set(PLACE "${PLACE}/x")
+            endif()
+            _arch_path_covers(IS_MATCH "${PATTERN}" "${RELATIVE}")
+            if(IS_MATCH)
+                list(APPEND PLACES "${PLACE}")
+            endif()
+        endforeach()
+    endif()
+    set(FOUND)
+    foreach(PLACE IN LISTS PLACES)
+        classify(OWNER KIND "${PLACE}")
+        if("${OWNER}" MATCHES "^[*]?$")
+            set(OWNER -)
+        endif()
+        list(APPEND FOUND "${OWNER}")
+    endforeach()
+    list(REMOVE_DUPLICATES FOUND)
+    set(${OUT_VAR} "${FOUND}" PARENT_SCOPE)
+endfunction()
+
+# Sets OUT_VAR to the number of the PATHS policy about RULE that holds in FILE, or to
+# nothing. PATHS_FOR_<rule> are the numbers of those about it, and PATH_<n>_NAME are
+# their patterns.
+function(_arch_find_path_policy OUT_VAR RULE FILE)
+    set(${OUT_VAR} "" PARENT_SCOPE)
+    if("${PATHS_FOR_${RULE}}" STREQUAL "")
+        return()
+    endif()
+    if(IS_ABSOLUTE "${FILE}")
+        cmake_path(RELATIVE_PATH FILE BASE_DIRECTORY "${SOURCE_DIR}")
+    endif()
+    set(PATTERNS)
+    foreach(NUMBER IN LISTS "PATHS_FOR_${RULE}")
+        _arch_path_covers(IS_MATCH "${PATH_${NUMBER}_NAME}" "${FILE}")
+        if(IS_MATCH)
+            list(APPEND PATTERNS "${PATH_${NUMBER}_NAME}")
+            set("NUMBER_OF_${PATH_${NUMBER}_NAME}" ${NUMBER})
+        endif()
+    endforeach()
+    _arch_find_longest(PATTERN ${PATTERNS})
+    if(NOT "${PATTERN}" STREQUAL "")
+        set(${OUT_VAR} "${NUMBER_OF_${PATTERN}}" PARENT_SCOPE)
+    endif()
+endfunction()
+
+# Sets OUT_VAR to the start of the names of the variables of the policy about RULE that
+# holds in FILE. That is WIDE, the one for whoever owns the file, unless a PATHS policy
+# matches it, which is narrower.
+function(_arch_policy_in OUT_VAR WIDE RULE FILE)
+    set(${OUT_VAR} "${WIDE}" PARENT_SCOPE)
+    _arch_find_path_policy(NUMBER ${RULE} "${FILE}")
+    if("${NUMBER}" STREQUAL "")
+        return()
+    endif()
+    set(PREFIX "PATH_${NUMBER}_OVER_${WIDE}")
+    foreach(KEY LEVEL LIMIT HARD_LEVEL HARD_LIMIT HELPERS WHY INSTEAD CALL)
+        set(${PREFIX}_${KEY} "${PATH_${NUMBER}_${KEY}}" PARENT_SCOPE)
+    endforeach()
+    set(${PREFIX}_RULE ${RULE} PARENT_SCOPE)
+    set(IS_FINAL "${PATH_${NUMBER}_IS_FINAL}")
+    if("${${WIDE}_IS_FINAL}")
+        set(IS_FINAL TRUE)
+    endif()
+    set(${PREFIX}_IS_FINAL "${IS_FINAL}" PARENT_SCOPE)
+    set(${OUT_VAR} "${PREFIX}" PARENT_SCOPE)
+endfunction()
+
 # Sets OUT_VAR to whether the compiler gets to see that FILE includes TEXT. It
 # doesn't if an #if leaves the line out, or a comment. If the source doesn't
 # compile, it is whether the compiler can't find TEXT. Preprocessing the source
@@ -500,7 +633,8 @@ function(check_include_path)
                 "Include a header of ${OWNER} by its path from the include directory, and link ${SUBSYSTEM} to ${OWNER}.")
         endif()
     endif()
-    add_finding(RULE_PARENT_INCLUDE "${TEXT}"
+    _arch_policy_in(INCLUDE_POLICY RULE_PARENT_INCLUDE PARENT_INCLUDE "${FILE}")
+    add_finding(${INCLUDE_POLICY} "${TEXT}"
         "${FILE_NAME} includes ${TEXT}, which goes around the include directories"
         "${WHY}"
         ${FIXES})
@@ -796,7 +930,8 @@ endfunction()
 # Looks in TABLE for variables that can change. What compilers add themselves doesn't
 # count: names that start with __, tables of functions, and constants.
 function(check_state)
-    if("${RULE_WRITABLE_GLOBAL_LEVEL}${RULE_HIDDEN_STATE_LEVEL}" STREQUAL "OFFOFF")
+    if("${RULE_WRITABLE_GLOBAL_LEVEL}${RULE_HIDDEN_STATE_LEVEL}" STREQUAL "OFFOFF"
+       AND "${PATHS_FOR_WRITABLE_GLOBAL}${PATHS_FOR_HIDDEN_STATE}" STREQUAL "")
         return()
     endif()
     string(REGEX MATCHALL "\n[0-9a-f]+ [lgu !][w ][^\t\n]*\t[0-9a-f]+ [^\n]+" SYMBOLS "${TABLE}")
@@ -850,8 +985,10 @@ function(check_state)
            AND NOT "${DECLARED}" MATCHES "[*] *${IDENTIFIER}.$")
             continue()
         endif()
+        string(REGEX REPLACE ":[0-9]+$" "" DECLARED_IN "${PLACE}")
+        _arch_policy_in(HIDDEN_POLICY RULE_HIDDEN_STATE HIDDEN_STATE "${DECLARED_IN}")
         if("${BINDING}" STREQUAL "l" OR "${NAME}" MATCHES "[)][a-z& ]*::[A-Za-z0-9_]+$")
-            add_symbol_finding(RULE_HIDDEN_STATE "${PLACE}" "${IDENTIFIER}"
+            add_symbol_finding(${HIDDEN_POLICY} "${PLACE}" "${IDENTIFIER}"
                 "${SUBSYSTEM} keeps ${IDENTIFIER} between calls, so there can only be one of it"
                 "what a function does then depends on every earlier call, also those of other tests and threads."
                 "Make it const, if it never changes."
@@ -859,10 +996,11 @@ function(check_state)
                 "Accept it with the reason, if there really is only one, such as a device.")
         else()
             set(ONLY_ONE "Make it static, with functions that say what may be done with it, if there really is only one, such as a device.")
-            if(NOT "${RULE_HIDDEN_STATE_LEVEL}" STREQUAL "OFF")
+            if(NOT "${${HIDDEN_POLICY}_LEVEL}" STREQUAL "OFF")
                 string(APPEND ONLY_ONE " HIDDEN_STATE still reports that, so that the reason is written down.")
             endif()
-            add_symbol_finding(RULE_WRITABLE_GLOBAL "${PLACE}" "${IDENTIFIER}"
+            _arch_policy_in(GLOBAL_POLICY RULE_WRITABLE_GLOBAL WRITABLE_GLOBAL "${DECLARED_IN}")
+            add_symbol_finding(${GLOBAL_POLICY} "${PLACE}" "${IDENTIFIER}"
                 "${IDENTIFIER} can be changed from anywhere"
                 "nobody can tell who changes it or when, so nothing that uses it can be understood on its own."
                 "Make it const, if it never changes."
