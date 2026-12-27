@@ -304,6 +304,24 @@ check "a looser policy with a reason" pass "" \
 check "a looser policy than a FINAL one" configure "" \
     'policy "arch_policy(GLOBAL PRIVATE_HEADER FAIL FINAL)
 arch_policy(SUBSYSTEM card PRIVATE_HEADER WARN BECAUSE \"no\")"' "which is FINAL"
+# card is in the groups middle and cards. FINAL holds whichever of the two wins.
+two_groups='arch_group(cards SUBSYSTEMS card)'
+check "FINAL in one of two groups that agree" configure "" \
+    "policy '$two_groups
+arch_policy(GROUP middle PRIVATE_HEADER FAIL FINAL)
+arch_policy(GROUP cards PRIVATE_HEADER FAIL)
+arch_policy(SUBSYSTEM card PRIVATE_HEADER WARN BECAUSE \"no\")'" \
+    "arch_policy(SUBSYSTEM card PRIVATE_HEADER) is looser than what applies to card, which is FINAL with arch_policy(GROUP middle PRIVATE_HEADER)"
+check "FINAL in the looser of two groups" configure "" \
+    "policy '$two_groups
+arch_policy(GROUP middle PRIVATE_HEADER WARN BECAUSE \"w\" FINAL)
+arch_policy(GROUP cards PRIVATE_HEADER FAIL)
+arch_policy(SUBSYSTEM card PRIVATE_HEADER INFO BECAUSE \"no\")'" \
+    "which is FINAL with arch_policy(GROUP middle PRIVATE_HEADER)"
+check "a looser group beside a FINAL one" pass "" \
+    "policy '$two_groups
+arch_policy(GROUP middle PRIVATE_HEADER FAIL FINAL)
+arch_policy(GROUP cards PRIVATE_HEADER WARN BECAUSE \"the other one holds\")'" "!error:"
 
 # ---- Building again after a change -------------------------------------------
 
@@ -745,6 +763,12 @@ check "a function with its own limit without a reason" build "" \
     "architecture_policies.cmake:13: error: arch_policy(FUNCTION audio_long MAX_FUNCTION_LINES) is looser than what applies to audio, so it needs BECAUSE [policy]"
 check "a function with its own limit against a FINAL one" build "" \
     "$add_long && policy 'arch_policy(GLOBAL MAX_FUNCTION_LINES 50 WARN 60 FAIL FINAL)
+arch_policy(FUNCTION audio_long MAX_FUNCTION_LINES 70 FAIL BECAUSE \"it is one table\")'" \
+    "is looser than what applies to audio, which is FINAL [policy]"
+check "a function against a limit that is FINAL in one of two groups" build "" \
+    "$add_long && policy 'arch_group(sounds SUBSYSTEMS audio)
+arch_policy(GROUP middle MAX_FUNCTION_LINES 50 WARN 60 FAIL FINAL)
+arch_policy(GROUP sounds MAX_FUNCTION_LINES 50 WARN 60 FAIL)
 arch_policy(FUNCTION audio_long MAX_FUNCTION_LINES 70 FAIL BECAUSE \"it is one table\")'" \
     "is looser than what applies to audio, which is FINAL [policy]"
 check "a limit for a function that is not there" pass "" \
