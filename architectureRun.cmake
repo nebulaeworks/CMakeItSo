@@ -332,10 +332,11 @@ function(resolve_include PATH_VAR FILE MARK TEXT)
     endforeach()
 endfunction()
 
-# Sets OWNER_VAR to the subsystem that PATH belongs to, and KIND_VAR to public,
-# shared, private or source. A file that no subsystem lists belongs to the one
-# that has files in its directory, or the nearest one above it. If several have,
-# the owner is * instead. It is empty for files that are none of ours.
+# Sets OWNER_VAR to the subsystem, or the target in OUTSIDE, that PATH belongs to,
+# and KIND_VAR to public, shared, private or source. A file that none lists belongs
+# to the one that has files in its directory, or the nearest one above it. If
+# several subsystems have, the owner is * instead. It is empty for files that are
+# none of ours, such as what is in a submodule below a directory of a target.
 function(classify OWNER_VAR KIND_VAR PATH)
     set(OWNER "")
     set(KIND private)
@@ -352,6 +353,16 @@ function(classify OWNER_VAR KIND_VAR PATH)
             cmake_path(GET DIR PARENT_PATH DIR)
             set(OWNER "${DIR_OWNER_${DIR}}")
         endwhile()
+        if(NOT "${OWNER}" STREQUAL "" AND OWNER IN_LIST OUTSIDE)
+            set(DIR "${PATH}")
+            while(NOT "${DIR}" STREQUAL "${SOURCE_DIR}")
+                cmake_path(GET DIR PARENT_PATH DIR)
+                if(NOT "${DIR}" STREQUAL "${SOURCE_DIR}" AND EXISTS "${DIR}/.git")
+                    set(OWNER "")
+                    break()
+                endif()
+            endwhile()
+        endif()
     endif()
     set(${OWNER_VAR} "${OWNER}" PARENT_SCOPE)
     set(${KIND_VAR} "${KIND}" PARENT_SCOPE)
@@ -456,6 +467,10 @@ endfunction()
 # OWNER is whose the header is. What the build makes may use any path.
 function(check_include_path)
     cmake_path(IS_PREFIX BUILD_DIR "${FILE}" IN_BUILD)
+    # Any target outside subsystems may compile the files of another one.
+    if(IS_OUTSIDE AND FILE_OWNER IN_LIST OUTSIDE)
+        set(SUBSYSTEM "${FILE_OWNER}")
+    endif()
     if(IN_BUILD OR NOT "${FILE_OWNER}" STREQUAL "${SUBSYSTEM}"
        OR (NOT IS_ABSOLUTE "${TEXT}" AND NOT "${TEXT}" MATCHES "(^|[/\\])[.][.]([/\\]|$)"))
         return()
@@ -471,9 +486,23 @@ function(check_include_path)
         set(FIXES
             "Include a public header of ${OWNER} by its path from the include directory, with ${OWNER} in the DEPENDS of ${SUBSYSTEM}.")
     endif()
+    set(WHY "such a path can lead to any file, whether or not ${SUBSYSTEM} says that it depends on it.")
+    if(IS_OUTSIDE)
+        set(WHY "such a path can lead to any file, whether or not ${SUBSYSTEM} links to what it is part of.")
+        if("${OWNER}" STREQUAL "${SUBSYSTEM}")
+            # The first one holds.
+        elseif("${OWNER}" MATCHES "^([*]?)$")
+            set(FIXES
+                "Move it to a directory of the project that ${SUBSYSTEM} includes from, and include it by its path from there."
+                "If it is from outside the project, give it a target with its include directory, link ${SUBSYSTEM} to that, and include it by its path from there.")
+        else()
+            set(FIXES
+                "Include a header of ${OWNER} by its path from the include directory, and link ${SUBSYSTEM} to ${OWNER}.")
+        endif()
+    endif()
     add_finding(RULE_PARENT_INCLUDE "${TEXT}"
         "${FILE_NAME} includes ${TEXT}, which goes around the include directories"
-        "such a path can lead to any file, whether or not ${SUBSYSTEM} says that it depends on it."
+        "${WHY}"
         ${FIXES})
 endfunction()
 
@@ -613,8 +642,11 @@ function(check_includes)
             endif()
             classify(OWNER KIND "${PATH}")
             set(IS_OWN FALSE)
-            if("${OWNER}" STREQUAL "${SUBSYSTEM}")
+            if("${OWNER}" STREQUAL "${SUBSYSTEM}" OR (IS_OUTSIDE AND OWNER IN_LIST OUTSIDE))
                 set(IS_OWN TRUE)
+            elseif(NOT IS_OUTSIDE AND OWNER IN_LIST OUTSIDE)
+                # To a subsystem, it is like any file that no subsystem has.
+                set(OWNER "")
             endif()
 
             set(ONLY_CHECKS_HEADER FALSE)
@@ -627,7 +659,8 @@ function(check_includes)
 
             if(NOT ONLY_CHECKS_HEADER)
                 check_include_path()
-                if(NOT "${OWNER}" STREQUAL "")
+                # Outside subsystems, there are no boundaries.
+                if(NOT "${OWNER}" STREQUAL "" AND NOT IS_OUTSIDE)
                     check_owner()
                 endif()
                 if(ROW_COUNT GREATER 0)
@@ -791,6 +824,16 @@ function(check_state)
             # From someone else's header, such as a variable in an inline function.
             continue()
         endif()
+        if(IS_OUTSIDE)
+            # Several targets can compile a file, so it counts for the one that has it.
+            # Subsystems report their own.
+            string(REGEX REPLACE ":[0-9]+$" "" DECLARED_IN "${PLACE}")
+            cmake_path(ABSOLUTE_PATH DECLARED_IN BASE_DIRECTORY "${SOURCE_DIR}" NORMALIZE)
+            classify(SUBSYSTEM IGNORED "${DECLARED_IN}")
+            if(NOT SUBSYSTEM IN_LIST OUTSIDE)
+                continue()
+            endif()
+        endif()
         # The line can start with something else, such as the function that it is in, and
         # use the variable after declaring it.
         string(REGEX MATCH "[^A-Za-z0-9_]${IDENTIFIER}[^A-Za-z0-9_]" WORD "${DECLARED}")
@@ -852,6 +895,12 @@ function(check_symbols)
     endif()
     check_state()
 
+    if(IS_OUTSIDE)
+        # Who uses what is only about subsystems.
+        set(NEEDS)
+        set(DEFINES)
+        set(OPENED)
+    endif()
     set(CODE "list(APPEND FILES [=====[${COMPILED_SOURCE}]=====])\n")
     set(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     set(COMMAND "${PREPROCESS_CODE}")

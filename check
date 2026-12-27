@@ -443,7 +443,7 @@ architecture)
     ;;
 history)
     if [ ! -f "$build/architecture/settings.cmake" ]; then
-        echo "There is no history, as the project has no subsystems (see architecture.cmake)" >&2
+        echo "There is no history, as the project has no architecture policies (see architecture.cmake)" >&2
         exit 2
     fi
     [ "$limit" -ne 0 ] || limit=1000

@@ -20,11 +20,11 @@ endfunction()
 #
 # Has git use the hooks in the hooks directory next to this file, which run the
 # check script: `check quick` before a commit, and `check full` before a push. If
-# the project has subsystems, both run `check architecture` as well. Git's
-# --no-verify skips them. Call it after add_static_analysis() or add_subsystem(),
-# whichever the project uses.
+# the project has subsystems or architecture policies, both run `check architecture`
+# as well. Git's --no-verify skips them. Call it after add_static_analysis(),
+# add_subsystem() or arch_preset(), whichever the project uses.
 #
-# With subsystems, the hooks also keep the metrics history, which is in git notes
+# With those checks, the hooks also keep the metrics history, which is in git notes
 # (see architecture.cmake): commits add to it, and pushes share it with the remote.
 # A fetch setting for each remote, remote.<name>.fetch, has every fetch and pull
 # bring it along. The notes are as public as the repository, and `git push

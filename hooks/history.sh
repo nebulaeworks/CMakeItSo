@@ -17,7 +17,7 @@ list_others() {
 # kinds, so any coverage stays.
 add_note() {
     {
-        git notes --ref="$notes" show "$1" 2>/dev/null | grep -vE '^(subsystem|api|size|known|$)'
+        git notes --ref="$notes" show "$1" 2>/dev/null | grep -vE '^(subsystem|api|size|known|measured|$)'
         cat "$2"
     } | git notes --ref="$notes" add --force --file=- "$1" >/dev/null 2>&1 ||
         echo "The metrics of this commit couldn't be added to the history"

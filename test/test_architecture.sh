@@ -698,8 +698,6 @@ check "a long function in a header that several files include" build "" \
 check "a long function in a subsystem without sources" build "" \
     'printf "%s\n" "static inline $(long_function rates_long 61 | tail -n +2)" >> rates/include/kit/rates.h' \
     "rates/include/kit/rates.h:3: error: rates_long is 61 lines long"
-check "a long function that is not in a subsystem" pass "" \
-    'long_function helper 61 >> app/main.cpp' "!error:"
 check "limits as warnings" pass "" "$add_long && policy 'arch_policy(GLOBAL MAX_FUNCTION_LINES 60 WARN BECAUSE test)'" \
     "audio_long is 61 lines long" "max-function-lines | audio:audio_long | 61 | <why it is right here>" LAST
 check "a function between the two limits" pass "" \
@@ -751,7 +749,7 @@ arch_policy(FUNCTION audio_long MAX_FUNCTION_LINES 70 FAIL BECAUSE \"it is one t
     "is looser than what applies to audio, which is FINAL [policy]"
 check "a limit for a function that is not there" pass "" \
     "policy 'arch_policy(FUNCTION audio_lnog MAX_FUNCTION_LINES 70 FAIL BECAUSE \"it is one table\")'" \
-    "architecture_policies.cmake:13: warning: no subsystem has a function called audio_lnog, so arch_policy(FUNCTION audio_lnog MAX_FUNCTION_LINES) does nothing [policy]" \
+    "architecture_policies.cmake:13: warning: there is no function called audio_lnog, so arch_policy(FUNCTION audio_lnog MAX_FUNCTION_LINES) does nothing [policy]" \
     LAST
 check "a function with a rule about types" configure "" \
     "policy 'arch_policy(FUNCTION audio_mix MAX_CLASS_LINES 70 FAIL)'" \
@@ -807,7 +805,7 @@ check "a class with its own limit" pass "" \
     'last panel/src/panel.cpp "class A {}; class B : A {}; class C : B {}; class D : C {}; class E : D {};" &&
      policy "arch_policy(CLASS E MAX_INHERITANCE_DEPTH 4 FAIL BECAUSE \"the framework wants it\")"' "!error:"
 check "a limit for a class that is not there" pass "" \
-    'policy "arch_policy(CLASS Mxier MAX_CLASS_FIELDS 2 FAIL)"' "no subsystem has a class called Mxier" LAST
+    'policy "arch_policy(CLASS Mxier MAX_CLASS_FIELDS 2 FAIL)"' "there is no class called Mxier" LAST
 check "a class in a private header" build "" \
     '{ echo "struct driver {"; repeat 16 "    int field#;"; echo "};"; } >> card/src/driver.h' \
     "card/src/driver.h:3: error: driver has 16 fields"
@@ -1518,8 +1516,10 @@ template <typename T> concept Readable = requires(T value) {
 
 # ---- What files are called and where they are --------------------------------
 
+# The program has to fit as well.
 check "names and places that fit" pass "" \
-    'policy "arch_policy(GLOBAL FILE_NAMES \"{lower_case}.c\" \"{lower_case}.h\" \"{subsystem}.*pp\" FAIL)
+    'mkdir app/src && mv app/main.cpp app/src/app.cpp && replace CMakeLists.txt app/main.cpp app/src/app.cpp &&
+     policy "arch_policy(GLOBAL FILE_NAMES \"{lower_case}.c\" \"{lower_case}.h\" \"{subsystem}.*pp\" FAIL)
 arch_policy(GLOBAL SOURCE_PATHS \"{subsystem}/src/*\" FAIL)
 arch_policy(GLOBAL PUBLIC_HEADER_PATHS \"{subsystem}/include/{library}/*\" FAIL)
 arch_policy(GLOBAL PRIVATE_HEADER_PATHS \"*/src/*.h\" FAIL)"' "!error:" "!warning"
@@ -1535,11 +1535,12 @@ check "names and places that only warn" pass "" \
 arch_policy(GLOBAL PUBLIC_HEADER_PATHS \"*/include/*\" WARN)
 arch_policy(SUBSYSTEM audio PUBLIC_HEADER_PATHS \"*/public/*\" WARN BECAUSE \"it is new\")
 arch_policy(GLOBAL PRIVATE_HEADER_PATHS \"{subsystem}/*/d*.h\" INFO)" &&
-     cp card/src/driver.h app/unowned.h && cp card/src/driver.h card/src/extra.h' \
+     mkdir spare && cp card/src/driver.h spare/unowned.h && cp card/src/driver.h card/src/extra.h' \
     "card/src/driver.c:1: warning: driver.c doesn't fit how the files of card are called: {subsystem}* [file-names]" \
     "card/src/driver.h:1: warning: driver.h doesn't fit" "wire/src/detail.h:1: warning" \
     "audio.h:1: warning: this isn't where the public headers of audio are: */public/* [public-header-paths]" \
-    "file-names | card | card/src/driver.c |" "!unowned" "Architecture warnings: 6, notes: 2" LAST
+    "app/main.cpp:1: warning: main.cpp doesn't fit how the files of app are called: {subsystem}*" \
+    "file-names | card | card/src/driver.c |" "!unowned" "Architecture warnings: 7, notes: 2" LAST
 check "a new private header" pass "" \
     'policy "arch_policy(SUBSYSTEM card FILE_NAMES \"card*\" \"driver*\" WARN)" && configure && build &&
      sleep 1 && echo "#pragma once" > card/src/other.h && first card/src/card.c "#include \"other.h\""' \
@@ -1726,6 +1727,160 @@ check "the page after a change" pass "" \
     "$show_page > first && replace CMakeLists.txt 'Mixes sound' 'Blends sound' &&
      replace audio/include/kit/audio.h 'int audio_mix' 'int audio_fade(int by);
 int audio_mix' && $show_page" 'Blends sound.' '`audio_fade()`' "!Mixes sound"
+
+# ---- Code outside subsystems -------------------------------------------------
+
+check "outside: a long function in a program" build "" 'long_function helper 92 >> app/main.cpp' \
+    "app/main.cpp:6: error: helper is 92 lines long, and the limit is 60 [max-function-lines]" \
+    "Cutting it at an arbitrary line only lowers the number"
+library='echo "add_library(extra extra.c)" >> CMakeLists.txt && long_function extra_long 92 > extra.c'
+check "outside: a long function in another library" build "" "$library" \
+    "extra.c:2: error: extra_long is 92 lines long, and the limit is 60"
+test_program='mkdir test && echo "add_executable(wire_test test/wire_test.c)" >> CMakeLists.txt &&
+    { long_function helper 92 && echo "int main(void) { return helper(0); }"; } > test/wire_test.c'
+check "outside: a long function in a test program" build "" "$test_program" \
+    "test/wire_test.c:2: error: helper is 92 lines long"
+check "outside: a header next to a program" build "" \
+    'mkdir tool && printf "%s\n" "#pragma once" "static inline $(long_function tool_long 92 | tail -n +2)" > tool/tool.h &&
+     printf "%s\n" "#include \"tool.h\"" "int main(void) { return tool_long(0); }" > tool/main.c &&
+     echo "add_executable(tool tool/main.c)" >> CMakeLists.txt' \
+    "tool/tool.h:2: error: tool_long is 92 lines long"
+check "outside: a header in an include directory of a library" build "" \
+    'mkdir -p extra/include/extra && echo "#include \"extra/extra.h\"" > extra/extra.c &&
+     printf "%s\n" "#pragma once" "static inline $(long_function extra_long 92 | tail -n +2)" > extra/include/extra/extra.h &&
+     printf "%s\n" "add_library(extra extra/extra.c)" "target_include_directories(extra PUBLIC extra/include)" >> CMakeLists.txt' \
+    "extra/include/extra/extra.h:2: error: extra_long is 92 lines long"
+check "outside: the headers of a header-only library" build "" \
+    'mkdir -p only/include/only && printf "%s\n" "#pragma once" "static inline $(long_function only_long 92 | tail -n +2)" > only/include/only/only.h &&
+     printf "%s\n" "add_library(only INTERFACE)" \
+         "target_sources(only INTERFACE FILE_SET HEADERS BASE_DIRS only/include FILES only/include/only/only.h)" \
+         "target_link_libraries(app PRIVATE only)" >> CMakeLists.txt &&
+     first app/main.cpp "#include \"only/only.h\""' \
+    "only/include/only/only.h:2: error: only_long is 92 lines long"
+check "outside: a SUBSYSTEM policy replaces the global one only there" build "" \
+    'long_function audio_long 92 >> audio/src/audio.c && long_function helper 92 >> app/main.cpp &&
+     policy "arch_policy(SUBSYSTEM audio MAX_FUNCTION_LINES 100 FAIL BECAUSE test)"' \
+    "helper is 92 lines long" "!audio_long is"
+check "outside: so does a GROUP policy" build "" \
+    'long_function audio_long 92 >> audio/src/audio.c && long_function helper 92 >> app/main.cpp &&
+     policy "arch_policy(GROUP middle MAX_FUNCTION_LINES 100 FAIL BECAUSE test)"' \
+    "helper is 92 lines long" "!audio_long is"
+check "outside: a policy for one function" pass "" \
+    'long_function helper 92 >> app/main.cpp &&
+     policy "arch_policy(FUNCTION helper MAX_FUNCTION_LINES 100 FAIL BECAUSE test)"' \
+    "!error:" "!warning"
+check "outside: boundaries aren't checked" pass "" \
+    'first app/main.cpp "#include \"frame.h\"
+#include \"kit/rates.h\"" && echo "target_include_directories(app PRIVATE wire/src)" >> CMakeLists.txt &&
+     policy "arch_policy(GLOBAL MAY_NOT_USE std_io FAIL)
+arch_policy(GLOBAL OWN_NAMESPACE WARN)
+arch_policy(GLOBAL UNDOCUMENTED_API WARN)"
+     echo "int loose(int x); int loose(int x) { return x; }" >> app/main.cpp' \
+    "!main.cpp:" "!main.cpp uses" "!app uses"
+check "outside: a path that goes around the include directories" build "" \
+    "first app/main.cpp '#include \"../wire/src/frame.h\"'" \
+    "app/main.cpp:1: error: main.cpp includes ../wire/src/frame.h, which goes around the include directories [parent-include]" \
+    "!private-header" "!which is not in its DEPENDS"
+check "outside: a variable that anyone can change" build "" \
+    'echo "int shared_count;" >> app/main.cpp && policy "arch_policy(GLOBAL WRITABLE_GLOBAL FAIL)"' \
+    "app/main.cpp:5: error: shared_count can be changed from anywhere [writable-global]"
+check "outside: a long class" build "" \
+    'echo "struct Wide { int a; int b; int c; };" >> app/main.cpp &&
+     policy "arch_policy(GLOBAL MAX_CLASS_FIELDS 2 FAIL)"' \
+    "app/main.cpp:5: error: Wide has 3 fields, and the limit is 2 [max-class-fields]"
+check "outside: the name of a file" build "" \
+    'policy "arch_policy(GLOBAL FILE_NAMES {subsystem} {subsystem}_* detail.h frame.h driver.* FAIL)"' \
+    "app/main.cpp:1: error: main.cpp" "[file-names]"
+
+# Not the project's own: what another target only offers, what is in a submodule, and
+# what the build makes.
+theirs='mkdir -p vendor/inner sub build/_deps &&
+    printf "%s\n" "#pragma once" "static inline $(long_function vendor_long 92 | tail -n +2)" > vendor/inner/theirs.h &&
+    first app/main.cpp "#include \"inner/theirs.h\"" && echo "target_link_libraries(app PRIVATE vendor)" >> CMakeLists.txt &&
+    git init -q sub && long_function sub_long 92 > sub/sub.c && echo "add_library(sub sub.c)" > sub/CMakeLists.txt &&
+    echo "add_subdirectory(sub)" >> CMakeLists.txt &&
+    long_function fetched_long 92 > build/_deps/fetched.c && echo "add_library(fetched build/_deps/fetched.c)" >> CMakeLists.txt &&
+    long_function made_long 92 > made.c.in &&
+    echo "configure_file(made.c.in made.c COPYONLY)
+add_library(made \${CMAKE_CURRENT_BINARY_DIR}/made.c)" >> CMakeLists.txt'
+check "outside: what isn't the project's own" pass "" "$theirs" "!is 92 lines long" "!error:"
+
+check "outside: a source that two programs compile" pass "" \
+    'long_function twice 55 > twice.c && printf "%s\n" "int twice(int x);" "int main(void) { return twice(0); }" > one.c && cp one.c two.c &&
+     printf "%s\n" "add_executable(one one.c twice.c)" "add_executable(two two.c twice.c)" >> CMakeLists.txt &&
+     configure && build && { "${test_dir%/*}/check" architecture -B build > said || true; } &&
+     echo "reported $(grep -c "twice is 55 lines long" said) times"' \
+    "reported 1 times"
+check "outside: a program that isn't built by default" build "" \
+    'long_function helper 92 > extra.c && echo "int main(void) { return helper(0); }" >> extra.c &&
+     echo "add_executable(extra EXCLUDE_FROM_ALL extra.c)" >> CMakeLists.txt' \
+    "helper is 92 lines long" "!Linking C executable extra"
+
+# Macros that nobody in the project has written, as test frameworks have them.
+macros='mkdir ../theirs && printf "%s\n" "#define THEIR_TEST(name) static int *name##_made = new int(0); static void name()" \
+    "#define THEIR_CHECK(x) do { if (x) { while (x) { if (x) { for (;;) { if (x) { break; } } } } } } while (false)" > ../theirs/theirs.h &&
+    echo "target_include_directories(app SYSTEM PRIVATE \${CMAKE_SOURCE_DIR}/../theirs)" >> CMakeLists.txt &&
+    first app/main.cpp "#include <theirs.h>" && policy "arch_policy(GLOBAL RAW_OWNERSHIP WARN)"'
+check "outside: what a macro from outside hides" pass "" \
+    "$macros"' && echo "THEIR_TEST(mine) { THEIR_CHECK(true); }" >> app/main.cpp' \
+    "!raw-ownership" "!max-function-nesting" "!error:"
+# As the test frameworks do, the macro writes the name of the function itself.
+check "outside: a long function that a macro from outside names" build "" \
+    "$macros"' && echo "#define THEIR_CASE(name) struct name { void body(); }; void name::body()" >> ../theirs/theirs.h &&
+     { echo "THEIR_CASE(mine) {"; echo "    int x = 0;"; repeat 90 "    x += #;"; echo "    (void)x;
+}"; } >> app/main.cpp' \
+    "THEIR_CASE(mine) is 93 lines long, and the limit is 60 [max-function-lines]" "!raw-ownership"
+# The frameworks give all their cases the same name, so each goes by what is written.
+check "outside: accepting one of the cases of a test framework" pass "" \
+    "$macros"' && echo "#define THEIR_CASE(name) struct name { void body(); }; void name::body()" > ../theirs/case.h &&
+     first app/main.cpp "#include <case.h>" &&
+     for name in one two; do echo "THEIR_CASE($name) {"; echo "    int x = 0;"; repeat 52 "    x += #;"; echo "    (void)x;
+}"; done >> app/main.cpp && mkdir conf &&
+     echo "max-function-lines | app:THEIR_CASE(one) | 55 | it is one table" > conf/architecture_accepted.txt &&
+     policy "arch_policy(GLOBAL MAX_COPIED_LINES OFF BECAUSE test)"' \
+    "THEIR_CASE(two) is 55 lines long" "!THEIR_CASE(one) is" "accepted: 1"
+check "outside: new and delete that the project writes" pass "" \
+    "$macros"' && echo "#define OUR_NEW() new int(1)
+void ours(); void ours() { delete OUR_NEW(); }
+void more(); void more() { THEIR_CHECK(new int(2)); }" >> app/main.cpp' \
+    "ours makes something with new" "ours deletes something itself" "more makes something with new"
+
+# A project without subsystems: a library, and a program that uses it.
+plain='rm -rf app audio card panel rates vendor wire && mkdir -p include/plain src tool &&
+    printf "%s\n" "#pragma once" "int plain_twice(int x);" > include/plain/plain.h &&
+    printf "%s\n" "#include \"plain/plain.h\"" "int plain_twice(int x) { return 2 * x; }" > src/plain.c &&
+    printf "%s\n" "#include \"plain/plain.h\"" "int main(void) { return plain_twice(0); }" > tool/main.c &&
+    printf "%s\n" "cmake_minimum_required(VERSION 3.24)" "project(plain LANGUAGES C CXX)" \
+        "list(APPEND CMAKE_MODULE_PATH \"\${CMAKEITSO_DIR}\")" "include(architecture)" \
+        "include(\${CMAKE_CURRENT_SOURCE_DIR}/architecture_policies.cmake)" \
+        "add_library(plain src/plain.c)" "target_include_directories(plain PUBLIC include)" \
+        "add_executable(tool tool/main.c)" "target_link_libraries(tool PRIVATE plain)" > CMakeLists.txt &&
+    echo "arch_preset(recommended)" > architecture_policies.cmake'
+check "no subsystems: keeps to the policies" pass "" \
+    "$plain"' && configure && build && "${test_dir%/*}/check" architecture -B build' \
+    "Architecture warnings: 0" "!error:" "!Not checked"
+check "no subsystems: a long function" build "" "$plain && long_function helper 92 >> tool/main.c" \
+    "tool/main.c:4: error: helper is 92 lines long, and the limit is 60 [max-function-lines]"
+check "no subsystems: a long function in a library" build "" "$plain && long_function helper 92 >> src/plain.c" \
+    "src/plain.c:4: error: helper is 92 lines long"
+check "no subsystems: a header of a library" build "" \
+    "$plain"' && printf "%s\n" "static inline $(long_function helper 92 | tail -n +2)" >> include/plain/plain.h' \
+    "include/plain/plain.h:3: error: helper is 92 lines long"
+check "no subsystems: nothing is checked without a policy" pass "" \
+    "$plain"' && : > architecture_policies.cmake && long_function helper 92 >> tool/main.c &&
+     configure && build && test ! -e build/architecture/state.txt' \
+    "!error:" "!warning"
+check "no subsystems: one policy is enough" build "" \
+    "$plain"' && echo "arch_policy(GLOBAL MAX_FUNCTION_LINES 10 FAIL)" > architecture_policies.cmake &&
+     long_function helper 11 >> tool/main.c' \
+    "helper is 11 lines long, and the limit is 10"
+check "no subsystems: a looser policy needs a reason" configure "" \
+    "$plain"' && echo "arch_policy(GLOBAL MAX_FUNCTION_LINES 99 FAIL)" > architecture_policies.cmake' \
+    "is looser than what holds without it, so it needs BECAUSE"
+check "no subsystems: a pointer in a header without a comment" pass "" \
+    "$plain"' && echo "struct plain_view { const int *values; };" >> include/plain/plain.h &&
+     echo "arch_policy(GLOBAL UNDOCUMENTED_POINTER WARN)" > architecture_policies.cmake' \
+    "include/plain/plain.h:3: warning: plain_view::values is a pointer" "[undocumented-pointer]"
 
 # ---- Mistakes in the declarations --------------------------------------------
 
