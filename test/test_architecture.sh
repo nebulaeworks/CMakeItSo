@@ -1906,6 +1906,255 @@ check "no subsystems: a pointer in a header without a comment" pass "" \
      echo "arch_policy(GLOBAL UNDOCUMENTED_POINTER WARN)" > architecture_policies.cmake' \
     "include/plain/plain.h:3: warning: plain_view::values is a pointer" "[undocumented-pointer]"
 
+# ---- Policies for paths ------------------------------------------------------
+
+# Writes a library in a directory that breaks every rule that PATHS can have. The names
+# differ from those of any other one.
+offences() {
+    mkdir -p "$1"
+    sed "s/NS/$1/g" > "$1/bad_$1.h" <<'EOF'
+#pragma once
+namespace NS {
+struct Shape_NS { virtual ~Shape_NS() = default; virtual int area() = 0; };
+struct Circle_NS : Shape_NS { int area() override; };
+struct Base_NS { int a; };
+struct Middle_NS : Base_NS { int b; };
+struct Low_NS : Middle_NS { int c; };
+struct View_NS { const int *values; };
+struct Big_NS {
+    int one;
+    int two;
+    int get_one() const;
+    int get_two() const;
+};
+void flag_NS(int count, bool loud);
+int swapped_NS(int width, int height);
+int many_NS(int a, long b, char c);
+int for_circle_NS(int x);
+}
+EOF
+    sed "s/NS/$1/g" > "$1/bad_$1.cpp" <<'EOF'
+#include "../NS/bad_NS.h"
+namespace NS {
+int shared_NS;
+int calls_NS() {
+    static int count;
+    return ++count;
+}
+int own_NS(int x) { return x; }
+int swapped_NS(int width, int height) {
+    int area = width;
+    area *= 2;
+    int rest = height;
+    return area + rest;
+}
+int many_NS(int a, long b, char c) { return a + static_cast<int>(b) + c; }
+int for_circle_NS(int x) { return own_NS(x); }
+void raw_NS() {
+    int *made = new int(1);
+    delete made;
+}
+int nested_NS(int x) {
+    if (x > 0) {
+        if (x > 1) {
+            return 1;
+        }
+    }
+    return 0;
+}
+static int step_NS(int x) { return x + 1; }
+int router_NS(int x) {
+    if (x > 0) {
+        if (x > 1) {
+            return step_NS(x);
+        }
+    }
+    return 0;
+}
+void fail_NS() { throw 1; }
+struct Twice_NS { int first; int second; };
+int sum_NS(const int *values, int count) {
+    int total = 0;
+    for (int i = 0; i < count; i++) {
+        total += values[i] * 3;
+        total ^= values[i] >> 2;
+        total -= values[i] % 7;
+    }
+    return total + calls_NS();
+}
+}
+EOF
+    sed "s/NS/$1/g" > "$1/use_$1.cpp" <<'EOF'
+#include "bad_NS.h"
+namespace NS {
+int Circle_NS::area() { return for_circle_NS(2); }
+struct Twice_NS { int first; int second; };
+int add_NS(const int *values, int count) {
+    int total = 0;
+    for (int i = 0; i < count; i++) {
+        total += values[i] * 3;
+        total ^= values[i] >> 2;
+        total -= values[i] % 7;
+    }
+    return total;
+}
+}
+EOF
+    echo "add_library($1 $1/bad_$1.cpp $1/use_$1.cpp)" >> CMakeLists.txt
+}
+# <rule>, and what it is with: a number, patterns or nothing.
+every_rule=(
+    "MAX_FUNCTION_LINES 5" "MAX_FUNCTION_COMPLEXITY 2" "MAX_ROUTING_COMPLEXITY 10%"
+    "MAX_FUNCTION_NESTING 1" "MAX_FUNCTION_PARAMETERS 2" "MAX_CLASS_LINES 4"
+    "MAX_CLASS_METHODS 1" "MAX_CLASS_FIELDS 1" "MAX_INHERITANCE_DEPTH 1" "WRITABLE_GLOBAL"
+    "HIDDEN_STATE" "RAW_OWNERSHIP" "UNDOCUMENTED_POINTER" "COULD_BE_PRIVATE"
+    "ONLY_USED_BY_ONE_CLASS" "BOOLEAN_PARAMETER" "SWAPPABLE_PARAMETERS"
+    "SINGLE_IMPLEMENTATION" "ERROR_STYLE THROWS NOTHING" "MAX_COPIED_LINES 3"
+    "REPEATED_DEFINITION" "FILE_NAMES good_*" "SOURCE_PATHS src/*" "PARENT_INCLUDE")
+# Writes the policies for here/ and there/: each rule at the first level for all of the
+# project, and at the second for there/.
+both_policies() {
+    local rule name
+    for rule in "${every_rule[@]}"; do
+        name=${rule%% *}
+        if [[ $1 == OFF ]]; then
+            echo "arch_policy(GLOBAL $name OFF BECAUSE \"not for all of it\")"
+            echo "arch_policy(PATHS there/* $rule $2)"
+        else
+            echo "arch_policy(GLOBAL $rule $1 BECAUSE \"for most of it\")"
+            echo "arch_policy(PATHS there/* $name OFF BECAUSE \"not there\")"
+        fi
+    done > architecture_policies.cmake
+}
+# Prints "found: <directory> <rule>" for each rule that reports something there.
+found() {
+    configure && build
+    "${test_dir%/*}/check" architecture -B build > /dev/null
+    # What it prints leaves some out, if there are many.
+    sed -nE 's,^ *(here|there)/[^:]*:[0-9]+: warning: .*\[([a-z-]+)\]$,found: \1 \2,p' \
+        build/architecture/report.txt | sort -u
+}
+# <directory>, as the patterns for every rule.
+all_found() {
+    local rule name
+    for rule in "${every_rule[@]}"; do
+        name=${rule%% *}
+        name=${name,,}
+        printf '%s\n' "found: $1 ${name//_/-}"
+    done
+}
+two='rm -rf app audio card panel rates vendor wire &&
+    printf "%s\n" "cmake_minimum_required(VERSION 3.24)" "project(two LANGUAGES C CXX)" \
+        "list(APPEND CMAKE_MODULE_PATH \"\${CMAKEITSO_DIR}\")" "include(architecture)" \
+        "include(\${CMAKE_CURRENT_SOURCE_DIR}/architecture_policies.cmake)" > CMakeLists.txt &&
+    offences here && offences there'
+mapfile -t found_there < <(all_found there)
+mapfile -t found_here < <(all_found here)
+check "paths: a rule that only a PATHS policy turns on" pass "" \
+    "$two && both_policies OFF WARN && found" "${found_there[@]}" "!found: here"
+check "paths: a PATHS policy that turns a rule off" pass "" \
+    "$two && both_policies WARN OFF && found" "${found_here[@]}" "!found: there"
+
+check "paths: a long function that is left out there and nowhere else" build "" \
+    "$test_program"' && long_function other 92 >> app/main.cpp &&
+     policy "arch_policy(PATHS test/* MAX_FUNCTION_LINES OFF BECAUSE \"a test is one long scenario\")"' \
+    "app/main.cpp:6: error: other is 92 lines long" "!helper is"
+check "paths: PATHS goes before SUBSYSTEM, and the longest pattern wins" pass "" \
+    "$add_long"' && policy "arch_policy(SUBSYSTEM audio MAX_FUNCTION_LINES 10 FAIL)
+arch_policy(PATHS audio/* MAX_FUNCTION_LINES 20 FAIL BECAUSE a)
+arch_policy(PATHS ./audio/src/* MAX_FUNCTION_LINES 100 FAIL BECAUSE b)"' "!error:" "!warning"
+check "paths: a whole path goes before a pattern" build "" \
+    "$add_long"' && policy "arch_policy(PATHS audio/src/audio.c MAX_FUNCTION_LINES 30 FAIL)
+arch_policy(PATHS audio/src/audio.c* MAX_FUNCTION_LINES 100 FAIL BECAUSE b)"' \
+    "audio_long is 61 lines long, and the limit is 30"
+check "paths: a function with its own limit goes before PATHS" build "" \
+    "$add_long"' && policy "arch_policy(PATHS audio/* MAX_FUNCTION_LINES 100 FAIL BECAUSE a)
+arch_policy(FUNCTION audio_long MAX_FUNCTION_LINES 30 FAIL)"' \
+    "audio_long is 61 lines long, and the limit is 30"
+check "paths: a function that is looser than its path" build "" \
+    "$add_long"' && policy "arch_policy(PATHS audio/* MAX_FUNCTION_LINES 30 FAIL)
+arch_policy(FUNCTION audio_long MAX_FUNCTION_LINES 45 FAIL)"' \
+    "arch_policy(FUNCTION audio_long MAX_FUNCTION_LINES) is looser than what applies to audio, so it needs BECAUSE"
+check "paths: a function that is looser than a FINAL path" build "" \
+    "$add_long"' && policy "arch_policy(PATHS audio/* MAX_FUNCTION_LINES 30 FAIL FINAL)
+arch_policy(FUNCTION audio_long MAX_FUNCTION_LINES 45 FAIL BECAUSE b)"' \
+    "arch_policy(FUNCTION audio_long MAX_FUNCTION_LINES) is looser than what applies to audio, which is FINAL"
+check "paths: a variable in one subsystem" build "" \
+    'last audio/src/audio.c "int audio_count;" && last wire/src/wire.c "int wire_count;" &&
+     policy "arch_policy(PATHS audio/* WRITABLE_GLOBAL FAIL)"' \
+    "audio_count can be changed from anywhere" "!wire_count can"
+
+returns='last audio/include/kit/audio.h "typedef enum { AUDIO_DONE } audio_stage;
+typedef enum { AUDIO_BAD } audio_error;
+audio_stage audio_one(void);
+audio_error audio_four(void);" && last wire/include/kit/wire.h "typedef enum { WIRE_BAD } wire_error;
+wire_error wire_one(void);"'
+check "paths: errors that are returned in a way of their own" pass "" \
+    "$returns"' && policy "arch_policy(GLOBAL ERROR_STYLE RETURNS *_stage WARN)
+arch_policy(PATHS audio/* ERROR_STYLE RETURNS audio_error WARN BECAUSE b)"' \
+    "audio_one returns audio_stage, but audio should return audio_error for errors" \
+    "wire_one returns wire_error, but wire should return *_stage for errors" \
+    "!audio_four returns" LAST
+check "paths: an error style that only a PATHS policy has" pass "" \
+    "$returns"' && policy "arch_policy(PATHS audio/* ERROR_STYLE RETURNS *_stage WARN)"' \
+    "audio_four returns audio_error, but audio should return *_stage for errors" \
+    "!wire_one returns" LAST
+check "paths: an error style that a PATHS policy turns off" pass "" \
+    "$returns"' && policy "arch_policy(GLOBAL ERROR_STYLE RETURNS *_stage WARN)
+arch_policy(PATHS audio/* ERROR_STYLE OFF BECAUSE b)"' \
+    "wire_one returns wire_error, but wire should return *_stage for errors" \
+    "!audio_four returns" LAST
+
+check "paths: looser without a reason" configure "" \
+    'policy "arch_policy(PATHS audio/* MAX_FUNCTION_LINES 99 FAIL)"' \
+    "arch_policy(PATHS audio/* MAX_FUNCTION_LINES) is looser than what applies to audio, so it needs BECAUSE"
+check "paths: looser than what is FINAL" configure "" \
+    'policy "arch_policy(GLOBAL MAX_FUNCTION_LINES 50 FAIL FINAL)
+arch_policy(PATHS app/* MAX_FUNCTION_LINES 99 FAIL BECAUSE b)"' \
+    "arch_policy(PATHS app/* MAX_FUNCTION_LINES) is looser than what applies to app, which is FINAL with arch_policy(GLOBAL MAX_FUNCTION_LINES)"
+check "paths: looser than what a FINAL policy was tightened to" configure "" \
+    'policy "arch_policy(GLOBAL MAX_FUNCTION_LINES 50 FAIL FINAL)
+arch_policy(SUBSYSTEM audio MAX_FUNCTION_LINES 30 FAIL)
+arch_policy(PATHS audio/src/* MAX_FUNCTION_LINES 40 FAIL BECAUSE b)"' \
+    "which is FINAL with arch_policy(GLOBAL MAX_FUNCTION_LINES)"
+check "paths: looser than a wider pattern" configure "" \
+    'policy "arch_policy(PATHS audio/* MAX_FUNCTION_LINES 30 FAIL)
+arch_policy(PATHS audio/src/* MAX_FUNCTION_LINES 40 FAIL)"' \
+    "arch_policy(PATHS audio/src/* MAX_FUNCTION_LINES) is looser than what applies to audio, so it needs BECAUSE"
+check "paths: looser than a FINAL wider pattern" configure "" \
+    'policy "arch_policy(PATHS audio/* MAX_FUNCTION_LINES 30 FAIL FINAL)
+arch_policy(PATHS audio/src/* MAX_FUNCTION_LINES 40 FAIL BECAUSE b)"' \
+    "which is FINAL with arch_policy(PATHS audio/* MAX_FUNCTION_LINES)"
+check "paths: looser where nothing is" configure "" \
+    'policy "arch_policy(PATHS nothing/* MAX_FUNCTION_LINES OFF)"' \
+    "arch_policy(PATHS nothing/* MAX_FUNCTION_LINES) is looser than what applies more widely, so it needs BECAUSE"
+check "paths: other patterns without a reason" configure "" \
+    'policy "arch_policy(GLOBAL FILE_NAMES * WARN)
+arch_policy(PATHS audio/* FILE_NAMES audio* WARN)"' \
+    "FILE_NAMES) isn't the same as what applies to audio, so it needs BECAUSE"
+check "paths: looser than the global one but stricter than its subsystem" pass "" \
+    'policy "arch_policy(SUBSYSTEM audio MAX_FUNCTION_LINES 100 FAIL BECAUSE a)
+arch_policy(PATHS audio/* MAX_FUNCTION_LINES 80 FAIL)"' "!error:"
+
+check "paths: a rule about a whole subsystem" configure "" \
+    'policy "arch_policy(PATHS audio/* MAX_PUBLIC_FUNCTIONS 9 WARN)"' \
+    "arch_policy(PATHS audio/* MAX_PUBLIC_FUNCTIONS): MAX_PUBLIC_FUNCTIONS is about a subsystem as a whole, so it can't be for PATHS. These can: MAX_FUNCTION_LINES"
+check "paths: a rule about who may use what" configure "" \
+    'policy "arch_policy(PATHS audio/* MAY_NOT_USE std_io FAIL)"' \
+    "MAY_NOT_USE is about who may use what, so it can't be for PATHS"
+check "paths: the same policy twice" configure "" \
+    'policy "arch_policy(PATHS audio/* MAX_FUNCTION_LINES 9 FAIL)
+arch_policy(PATHS ./audio/* MAX_FUNCTION_LINES 8 FAIL)"' \
+    "arch_policy(PATHS audio/* MAX_FUNCTION_LINES) has already been set"
+check "paths: two patterns" configure "" \
+    'policy "arch_policy(PATHS audio/* wire/* HIDDEN_STATE FAIL)"' "PATHS takes one pattern"
+check "paths: a star in the middle" configure "" \
+    'policy "arch_policy(PATHS audio/*.c HIDDEN_STATE FAIL)"' "a pattern can only have * at its end"
+check "paths: a pattern outside the project" configure "" \
+    'policy "arch_policy(PATHS ../* HIDDEN_STATE FAIL)"' "a pattern is relative to the project"
+check "paths: a directory as a pattern" configure "" \
+    'policy "arch_policy(PATHS audio/ HIDDEN_STATE FAIL)"' "write audio/* for what is in it"
+
 # ---- Mistakes in the declarations --------------------------------------------
 
 check "names without a pattern" configure "" \

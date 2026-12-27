@@ -176,6 +176,23 @@ one that starts a test case, isn't counted as the project's. A
 function that such a macro names goes by the line that it is written on, such as
 `TEST(Sum,Adds)`.
 
+### Policies for paths
+
+The rules above can also be set for part of the code, with or without subsystems:
+
+```cmake
+arch_policy(PATHS test/* MAX_FUNCTION_LINES OFF BECAUSE "a test is one long scenario")
+```
+
+- The pattern names a file, or ends in `*`, which stands for anything, also a `/`. It is
+  relative to the project, and matches the same paths as in `behaviour_policy()`.
+- A finding goes by the file that it is reported in, so that is what a pattern has to match.
+- Of several patterns that match a file, the longest wins. `PATHS` wins over `SUBSYSTEM`,
+  and a `CLASS` or `FUNCTION` policy over `PATHS`.
+- One that is looser than what holds there without it needs `BECAUSE`. That is compared
+  with each subsystem that it can match files of, and with wider patterns. One that loosens
+  what is `FINAL` stops configuring.
+
 ### Boundaries
 
 | Rule                     | For   | Always | Preset | Needs   | What it finds                                                        |
