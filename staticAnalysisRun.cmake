@@ -54,13 +54,19 @@ endfunction()
 # Records which headers SOURCE includes. If they can't be listed, a file that
 # never exists is recorded instead, so that the check always runs again.
 function(write_depfile)
+    # Only Ninja makes the directory first.
+    cmake_path(GET RESULT PARENT_PATH RESULT_DIR)
+    file(MAKE_DIRECTORY "${RESULT_DIR}")
     execute_process(
-        COMMAND ${COMPILE_ARGS} -MM -MG -MT "${RESULT}" -MF "${RESULT}.d"
+        COMMAND ${COMPILE_ARGS} -MM -MG -MQ "${RESULT}" -MF "${RESULT}.d"
         WORKING_DIRECTORY "${COMPILE_DIRECTORY}"
         RESULT_VARIABLE STATUS
         OUTPUT_QUIET ERROR_QUIET)
     if(NOT STATUS EQUAL 0)
-        file(WRITE "${RESULT}.d" "${RESULT}: ${SOURCE} ${RESULT}.unknown\n")
+        # In a makefile, a space in a path needs a backslash.
+        string(REGEX REPLACE "([ #])" "\\\\\\1" TARGET_PATH "${RESULT}")
+        string(REGEX REPLACE "([ #])" "\\\\\\1" SOURCE_PATH "${SOURCE}")
+        file(WRITE "${RESULT}.d" "${TARGET_PATH}: ${SOURCE_PATH} ${TARGET_PATH}.unknown\n")
     endif()
 endfunction()
 
@@ -134,6 +140,22 @@ function(check_tidy)
     file(WRITE "${RESULT}" "${FINDINGS}")
 endfunction()
 
+# Sets OUT_VAR to the path in a URI, where a space, for one, is %20.
+function(decode_uri OUT_VAR TEXT)
+    set(DECODED "")
+    while("${TEXT}" MATCHES "%([0-9A-Fa-f][0-9A-Fa-f])(.*)$")
+        set(HEX "${CMAKE_MATCH_1}")
+        set(REST "${CMAKE_MATCH_2}")
+        string(FIND "${TEXT}" "${CMAKE_MATCH_0}" AT)
+        string(SUBSTRING "${TEXT}" 0 ${AT} BEFORE)
+        math(EXPR NUMBER "0x${HEX}")
+        string(ASCII ${NUMBER} CHARACTER)
+        string(APPEND DECODED "${BEFORE}${CHARACTER}")
+        set(TEXT "${REST}")
+    endwhile()
+    set(${OUT_VAR} "${DECODED}${TEXT}" PARENT_SCOPE)
+endfunction()
+
 function(check_flawfinder)
     set(FILES)
     set(IN_FILES FALSE)
@@ -168,6 +190,7 @@ function(check_flawfinder)
         string(JSON CODE GET "${PLACE}" region snippet text)
         math(EXPR HIT "${HIT} + 1")
 
+        decode_uri(PATH "${PATH}")
         string(REPLACE "${SOURCE_DIR}/" "" PATH "${PATH}")
         string(STRIP "${CODE}" CODE)
         # A message starts with <kind>/<function>:
@@ -470,8 +493,10 @@ set(LEAD_IN "^(In [a-z]+ | +inlined from |[^ ]+: (In|At) )")
 # the build directory. Paths in the project are relative by now.
 function(is_foreign OUT_VAR FILE)
     set(${OUT_VAR} FALSE PARENT_SCOPE)
-    string(FIND "${FILE}" "${BUILD_SUBDIR}/" AT)
-    if(IS_ABSOLUTE "${FILE}" OR AT EQUAL 0)
+    # The path to a dependency can go through the project, as src/../../vendor does.
+    cmake_path(SET PATH NORMALIZE "${FILE}")
+    string(FIND "${PATH}" "${BUILD_SUBDIR}/" AT)
+    if(IS_ABSOLUTE "${PATH}" OR PATH MATCHES "^\\.\\./" OR AT EQUAL 0)
         set(${OUT_VAR} TRUE PARENT_SCOPE)
     endif()
 endfunction()
