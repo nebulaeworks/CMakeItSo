@@ -85,9 +85,9 @@ endfunction()
 #                for C (with -fanalyzer if it is GCC), clang-tidy without the
 #                Clang static analyzer, Cppcheck, Flawfinder, and source files
 #                that depend on each other in a loop. With behaviour policies,
-#                it also compiles C++, has the compiler look for what they ask
-#                for, whatever flags the project has, and their steps say what
-#                waits for check-full
+#                it also compiles C++ (but not that of FULL_SOURCE_DIRS), has the
+#                compiler look for what they ask for, whatever flags the project
+#                has, and their steps say what waits for check-full
 #   check-full   the same with the Clang static analyzer added, on
 #                FULL_SOURCE_DIRS as well, then a sanitized build and its tests
 #   metrics      the most complex and longest functions, those with the most
@@ -120,9 +120,9 @@ endfunction()
 # again. Generators that build one file at a time, such as Unix Makefiles,
 # need `cmake --build <dir> --parallel` to run the checks side by side.
 #
-# With behaviour policies (see behaviour.cmake), the policies choose the checks of
-# clang-tidy, GCC's analyzer, Cppcheck and Flawfinder, and clang-tidy's file only
-# gives them their options. A warning of a check that is off is left out, and
+# With behaviour policies (see behaviour.cmake and docs/behaviour.md), the policies choose
+# the checks of clang-tidy, GCC's analyzer, Cppcheck and Flawfinder, and clang-tidy's file
+# only gives them their options. A warning of a check that is off is left out, and
 # check-quick also leaves out one that waits for the push. A tool that has nothing
 # else to say isn't run by check-quick. A warning of the compiler at FAIL also stops the
 # build of the sources in SOURCE_DIRS and FULL_SOURCE_DIRS. The sanitized build has no
@@ -353,8 +353,13 @@ function(add_static_analysis)
         endforeach()
         # Without policies, clang-tidy says what there is to say about C++.
         if(HAS_POLICIES)
+            # C++ tests take long to compile, so check-quick leaves them out.
+            set(CXX_RESULTS SHARED_RESULTS)
+            if(DIR IN_LIST ANALYSIS_FULL_SOURCE_DIRS)
+                set(CXX_RESULTS FULL_RESULTS)
+            endif()
             foreach(FILE IN LISTS CXX_SOURCES)
-                _add_file_check(SHARED_RESULTS compiler "${CMAKE_CXX_COMPILER_ID}" "${FILE}"
+                _add_file_check(${CXX_RESULTS} compiler "${CMAKE_CXX_COMPILER_ID}" "${FILE}"
                     COMPILED ARGS ${CXX_COMPILER_ARGS} DEPENDS ${CXX_COMPILER_DEPENDS})
             endforeach()
         endif()
