@@ -42,6 +42,10 @@ run_steps() {
         result=configure
         return
     fi
+    checked
+}
+# Sets result to how the check of this case ends.
+checked() {
     run_check
     case $? in
     0) ;;
@@ -1043,6 +1047,177 @@ check "steps: two groups" pass "" \
     "MEMORY_ERROR - wire/src/wire.c is FAIL <> <> COMMIT." \
     "UNINITIALISED - wire/src/wire.c is FAIL <> <> COMMIT."
 
+# ---- In the build ------------------------------------------------------------
+
+# These cases build the project as well.
+#
+# built <name> <args> <policies> <change> <patterns...> expects it to build, and stopped
+# that it doesn't, and that check quick then has findings.
+built() { building pass goes_on "$@"; }
+stopped() { building findings stops "$@"; }
+building() {
+    local kind=quick expected=$1 steps=$2 name=$3 with=$4 text=$5 change=$6
+    shift 6
+    check "build: $name" "$expected" "$with" \
+        "include_policies && policies $text && $change && run_steps() { $steps; }" "$@"
+}
+goes_on() {
+    if ! configure; then
+        result=configure
+    elif ! cmake --build build; then
+        result=stuck
+    fi
+}
+stops() {
+    if ! configure; then
+        result=configure
+    elif cmake --build build; then
+        result=built
+    else
+        checked
+    fi
+}
+
+unset_value='
+int unset(void);
+int unset(void) {
+    int value;
+    return value;
+}'
+floats='
+int same(double a, double b);
+int same(double a, double b) { return a == b; }'
+large_stack='
+int deep(int at);
+int deep(int at) {
+    char buffer[2000] = {0};
+    buffer[at] = 1;
+    return buffer[0];
+}'
+converted='
+unsigned turned(int value);
+unsigned turned(int value) { return value; }'
+uninitialised="'behaviour_policy(GLOBAL UNINITIALISED FAIL)'"
+exact="'behaviour_policy(GLOBAL FLOAT_EQUALITY FAIL)'"
+finished="!could not finish"
+
+for compiler in gcc clang; do
+    with=""
+    [[ $compiler == clang ]] && with=$clang_args
+    # Cppcheck also says that the value is never set where it is declared.
+    for language in "C|src/scale.c|11" "C++|src/label.cpp|10"; do
+        IFS='|' read -r spoken file line <<< "$language"
+        stopped "a value that is never set, in $spoken, with $compiler" "$with" \
+            "$uninitialised" "last $file '$unset_value'" \
+            "uninitialized" "$file:$line: error: " "[uninitialised] Seen by:" \
+            "2 findings." "$finished" "!tool-failed"
+    done
+    # GCC points at the end of the function, and Clang at its name.
+    line=13
+    [[ $compiler == clang ]] && line=9
+    stopped "a stack that is too large, with $compiler" "$with" \
+        "'behaviour_policy(GLOBAL MAX_STACK_BYTES 1024 FAIL)'" \
+        "last src/scale.c '$large_stack'" \
+        "frame" "src/scale.c:$line: error: " "[max-stack-bytes]" "1 finding." "$finished" \
+        "!tool-failed"
+    built "a check that is off in a rule at FAIL, with $compiler" "$with" \
+        "'behaviour_policy(GLOBAL LOSSY_CONVERSION FAIL)' \
+         'behaviour_policy(GLOBAL CHECK -Wsign-conversion OFF BECAUSE \"a\")'" \
+        "last src/scale.c '$converted'" "!sign-conversion"
+done
+
+stopped "what only CHECK turns to FAIL" "" \
+    "'behaviour_policy(GLOBAL CHECK -Wfloat-equal FAIL)'" "last src/scale.c '$floats'" \
+    "-Werror=float-equal" "src/scale.c:9: error: " "[float-equality]" "$finished"
+stopped "a warning that a pattern of the map covers" "" \
+    "'behaviour_policy(GLOBAL BAD_ARITHMETIC FAIL)'" \
+    'last src/scale.c "
+int far(void);
+int far(void) { return 1 << 40; }"' \
+    "-Werror=shift-count-overflow" "src/scale.c:9: error: " "[bad-arithmetic]" "$finished"
+stopped "a target that is added later" "" "$exact" \
+    'mkdir src/late && printf "%s\n" "$floats" > src/late/late.c &&
+     last CMakeLists.txt "add_library(late src/late/late.c)"' \
+    "-Werror=float-equal"
+stopped "a test, in FULL_SOURCE_DIRS" "" "$exact" \
+    'printf "%s\n" "$floats" > test/floats.c' \
+    "-Werror=float-equal" "test/floats.c:3: error: " "[float-equality]"
+
+# After an error, GCC's analyzer wouldn't run.
+stopped "the rest of the file is still analysed" "" "$preset $exact" \
+    "$use_after_free && last src/scale.c '$floats'" \
+    "-Werror=float-equal" "-Wanalyzer-use-after-free" "[float-equality]" "$finished"
+
+stopped "a source in PATHS" "" "'behaviour_policy(PATHS src/* FLOAT_EQUALITY FAIL)'" \
+    "last src/scale.c '$floats'" "-Werror=float-equal" "[float-equality]"
+
+# Those of subsystems and groups.
+in_subsystems="$subsystems"' && replace CMakeLists.txt "SOURCE_DIRS include src" \
+        "SOURCE_DIRS include src wire audio"'
+for scope in "SUBSYSTEM audio" "GROUP portable|wire"; do
+    IFS='|' read -r scope stops_in <<< "$scope"
+    stops_in=${stops_in:-audio}
+    goes_on_in=wire
+    [[ $stops_in == wire ]] && goes_on_in=audio
+    policy_there="'behaviour_policy($scope FLOAT_EQUALITY FAIL)'"
+    stopped "in $scope" "" "$policy_there" \
+        "$in_subsystems && last $stops_in/src/$stops_in.c '$floats'" \
+        "-Werror=float-equal" "[float-equality]"
+    built "not outside $scope" "" "$policy_there" \
+        "$in_subsystems && last $goes_on_in/src/$goes_on_in.c '$floats'" "!-Wfloat-equal"
+done
+built "a source outside PATHS" "" "'behaviour_policy(PATHS src/* FLOAT_EQUALITY FAIL)'" \
+    'last test/kit_test.cpp "
+int same(double a, double b) { return a == b; }"' "!-Wfloat-equal"
+
+built "a warning AT BUILD" "" "'behaviour_policy(GLOBAL FLOAT_EQUALITY WARN AT BUILD)'" \
+    "last src/scale.c '$floats'" "[-Wfloat-equal]" "!-Werror"
+built "not a warning without AT BUILD" "" "'behaviour_policy(GLOBAL FLOAT_EQUALITY WARN)'" \
+    "last src/scale.c '$floats'" "!-Wfloat-equal"
+built "not FAIL at the commit" "" \
+    "'behaviour_policy(GLOBAL FLOAT_EQUALITY FAIL AT COMMIT)'" \
+    "last src/scale.c '$floats'" "!-Wfloat-equal"
+built "not with BEHAVIOUR_ENFORCE off" "-DBEHAVIOUR_ENFORCE=OFF" "$exact" \
+    "last src/scale.c '$floats'" "!-Wfloat-equal"
+
+dependency='mkdir -p vendor/dep &&
+    printf "%s\n" "int same(double a, double b);" \
+        "int same(double a, double b) { return a == b; }" > vendor/dep/dep.c &&
+    echo "add_library(dep dep.c)" > vendor/dep/CMakeLists.txt &&
+    last CMakeLists.txt "add_subdirectory(vendor/dep)"'
+built "not a dependency" "" "$exact" "$dependency" "!-Wfloat-equal"
+built "not a submodule" "" "$exact" \
+    'mkdir src/module && : > src/module/.git &&
+     printf "%s\n" "int equal(double a, double b);" \
+        "int equal(double a, double b) { return a == b; }" > src/module/equal.c &&
+     last CMakeLists.txt "add_library(module src/module/equal.c)"' "!-Wfloat-equal"
+check "build: not as a dependency of another project" pass "" \
+    "include_policies && policies $exact && last src/scale.c '$floats' && mkdir outer &&
+     printf '%s\n' 'cmake_minimum_required(VERSION 3.24)' 'project(outer C CXX)' \
+        'set(CMAKE_CXX_STANDARD 20)' 'add_subdirectory(\"\${CMAKE_SOURCE_DIR}/..\" kit)' \
+        > outer/CMakeLists.txt &&
+     run_steps() {
+         ln -s \"\${test_dir%/*}\" cmake &&
+             cmake -G \"\$generator\" -S outer -B build && cmake --build build || result=stuck
+     }" "!-Wfloat-equal"
+
+check "build: not in the sanitized one" findings "" \
+    "include_policies && policies $exact && last src/scale.c '$floats' && kind=full" \
+    "[float-equality]" "!check-full could not finish"
+
+# The project's own -Werror makes an error of what has a rule.
+werror='replace CMakeLists.txt "kit PRIVATE -Wall" "kit PRIVATE -Werror -Wall"'
+for compiler in gcc clang; do
+    with=""
+    [[ $compiler == clang ]] && with=$clang_args
+    stopped "the project's own -Werror, with $compiler" "$with" "$preset" \
+        "$werror && $unused_in_c" \
+        "src/scale.c:10: error: unused variable 'half' [suspicious-code] Seen by:" "1 finding."
+done
+stopped "the project's own -Werror, with the rule off" "" \
+    "'behaviour_policy(GLOBAL SUSPICIOUS_CODE OFF)'" "$werror && $unused_in_c" \
+    "src/scale.c:10: error: unused variable 'half' [-Werror=unused-variable]" "1 finding."
+
 # ---- What a finding is worth -------------------------------------------------
 
 # level <name> <expected> <policies> <change> <patterns...>
@@ -1085,8 +1260,7 @@ level "a level that is changed" findings "$preset" \
     "1 finding." "1 note"
 
 # Those of subsystems and groups, which the report has to be told about.
-in_subsystems="$subsystems"' && replace CMakeLists.txt "SOURCE_DIRS include src" \
-        "SOURCE_DIRS include src wire audio" && last wire/src/wire.c "
+in_subsystems="$in_subsystems"' && last wire/src/wire.c "
 #define DOUBLED(x) x * 2" && last audio/src/audio.c "
 #define DOUBLED(x) x * 2"'
 level "a group" findings "$notes 'behaviour_policy(GROUP portable SUSPICIOUS_CODE FAIL)'" \

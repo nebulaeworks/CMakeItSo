@@ -364,6 +364,17 @@ set(_BEHAVIOUR_CHECKS_ARCHITECTURE
     readability-function-cognitive-complexity=MAX_FUNCTION_COMPLEXITY
     readability-function-size=MAX_FUNCTION_LINES)
 
+# The warnings of the compilers that the patterns of the lists stand for, as the build has
+# to turn them on by name. Those of -Wswitch* that ask for more than a case for each value
+# or a default are only turned on by CHECK.
+set(_BEHAVIOUR_PATTERN_WARNINGS
+    -Wdangling -Wdangling-assignment -Wdangling-field -Wdangling-gsl
+    -Wdangling-initializer-list -Wdangling-pointer -Wdangling-reference
+    -Wshift-count-negative -Wshift-count-overflow -Wshift-negative-value
+    -Wshift-overflow -Wshift-sign-overflow -Wstringop-overflow -Wstringop-overread
+    -Wstringop-truncation -Wswitch -Wswitch-bool -Wswitch-outside-range
+    -Wswitch-unreachable)
+
 set(_BEHAVIOUR_CHECK_PLACES MEMORY_ERROR UNINITIALISED LEAK BAD_ARITHMETIC
     LOSSY_CONVERSION MISSED_CASE IGNORED_FAILURE SUSPICIOUS_CODE MISSING_CONST
     WASTED_WORK NOT_PORTABLE UNSAFE_CALL FLOAT_EQUALITY RECURSION VARIABLE_ARRAY
