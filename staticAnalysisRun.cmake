@@ -139,9 +139,10 @@ endfunction()
 function(check_compiler)
     read_compile_command(COMPILE_ARGS COMPILE_DIRECTORY)
     write_depfile()
-    # GCC's analyzer follows more of the code when it is optimized.
+    # GCC's analyzer follows more of the code when it is optimized. C++, which it isn't run
+    # on, is compiled as the build does it, so that its stack has the same size.
     set(ANALYZE_ARGS)
-    if(TOOL STREQUAL "GNU")
+    if(TOOL STREQUAL "GNU" AND SOURCE MATCHES "\\.c$")
         set(ANALYZE_ARGS -O1)
         # Behaviour policies can turn it off, or some of its warnings.
         if(NOT "${ANALYZER}" STREQUAL "OFF")
@@ -154,10 +155,25 @@ function(check_compiler)
         set(IS_GCC TRUE)
     endif()
     find_downgrades(DOWNGRADES "" ${IS_GCC})
+    # What the behaviour policies ask for, whatever flags the project has.
+    set(ADDED)
+    set(OWN_ERRORS "")
+    if(NOT "${WARNINGS}" STREQUAL "")
+        string(REPLACE "," ";" ADDED "${WARNINGS}")
+        list(REMOVE_ITEM COMPILE_ARGS -w)
+        # The project's -Werror would make errors of these too, though the build, which
+        # doesn't have them, goes on. So its own errors are found first, and then all
+        # warnings as warnings.
+        if("-Werror" IN_LIST COMPILE_ARGS)
+            run_tool(OWN_ERRORS ERRORS ${COMPILE_ARGS} ${DOWNGRADES} -c -o "${RESULT}.o")
+            list(APPEND ADDED -Wno-error)
+        endif()
+    endif()
     # check_dependencies() reads the object file.
     file(REMOVE "${RESULT}.o")
-    run_tool(FINDINGS ERRORS ${COMPILE_ARGS} ${DOWNGRADES} ${ANALYZE_ARGS} -c -o "${RESULT}.o")
-    file(WRITE "${RESULT}" "${FINDINGS}")
+    run_tool(FINDINGS ERRORS ${COMPILE_ARGS} ${DOWNGRADES} ${ADDED} ${ANALYZE_ARGS}
+        -c -o "${RESULT}.o")
+    file(WRITE "${RESULT}" "${OWN_ERRORS}${FINDINGS}")
 endfunction()
 
 function(check_tidy)
@@ -741,6 +757,31 @@ macro(find_unused_reviews)
     endwhile()
 endmacro()
 
+# The compiler was given the lowest number of MAX_STACK_BYTES, so what holds at the place
+# depends on the size that MESSAGE tells. Turns TAG_LEVEL, which is that of the first
+# number, into the level for this size, and has MESSAGE name the number that it is over.
+# Without a size, it can't be shown to fit.
+macro(find_stack_level)
+    set(STACK_SIZE "")
+    if(MESSAGE MATCHES "frame size (of |\\()([0-9]+)")
+        set(STACK_SIZE "${CMAKE_MATCH_2}")
+    endif()
+    set(STACK_LIMIT "${LIMIT_AT_${LEVEL_KEY}}")
+    set(STACK_HARD_LIMIT "${HARD_LIMIT_AT_${LEVEL_KEY}}")
+    if(NOT "${STACK_HARD_LIMIT}" STREQUAL ""
+       AND ("${STACK_SIZE}" STREQUAL "" OR STACK_SIZE GREATER STACK_HARD_LIMIT))
+        set(TAG_LEVEL "${HARD_LEVEL_AT_${LEVEL_KEY}}")
+        set(STACK_LIMIT "${STACK_HARD_LIMIT}")
+    elseif("${STACK_LIMIT}" STREQUAL ""
+           OR (NOT "${STACK_SIZE}" STREQUAL "" AND NOT STACK_SIZE GREATER STACK_LIMIT))
+        set(TAG_LEVEL OFF)
+    endif()
+    if(NOT "${TAG_LEVEL}" STREQUAL "OFF")
+        string(REGEX REPLACE "(is larger than |exceeds limit \\()[0-9]+" "\\1${STACK_LIMIT}"
+            MESSAGE "${MESSAGE}")
+    endif()
+endmacro()
+
 # With behaviour policies, what a finding is worth depends on its rule and on the place
 # that it is about. Sets FOUND_LEVEL to FAIL, WARN, INFO or OFF, FOUND_LABEL to what the
 # finding goes by, which is its rule, FOUND_RULE to that rule, or to nothing for a style
@@ -798,14 +839,19 @@ macro(find_level)
                     set(IS_LEVEL OFF)
                 endif()
                 set("LEVEL_AT_${LEVEL_KEY}" ${IS_LEVEL})
-                set("WHY_AT_${LEVEL_KEY}" "${IS_WHY}")
-                set("INSTEAD_AT_${LEVEL_KEY}" "${IS_INSTEAD}")
+                foreach(KEY_NAME LIMIT HARD_LEVEL HARD_LIMIT WHY INSTEAD)
+                    set("${KEY_NAME}_AT_${LEVEL_KEY}" "${IS_${KEY_NAME}}")
+                endforeach()
+            endif()
+            set(TAG_LEVEL "${LEVEL_AT_${LEVEL_KEY}}")
+            if("${CHECK_ID}" STREQUAL "-Wframe-larger-than" AND NOT "${TAG_LEVEL}" STREQUAL "OFF")
+                find_stack_level()
             endif()
             # The strictest of them holds.
-            list(FIND LEVELS "${LEVEL_AT_${LEVEL_KEY}}" RANK)
+            list(FIND LEVELS "${TAG_LEVEL}" RANK)
             if(RANK GREATER FOUND_RANK)
                 set(FOUND_RANK ${RANK})
-                set(FOUND_LEVEL "${LEVEL_AT_${LEVEL_KEY}}")
+                set(FOUND_LEVEL "${TAG_LEVEL}")
                 set(FOUND_LABEL "${CHECK_ID}")
                 set(FOUND_RULE "${TAG_RULE}")
                 set(FOUND_WHY "${WHY_AT_${LEVEL_KEY}}")

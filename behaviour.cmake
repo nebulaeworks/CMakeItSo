@@ -278,6 +278,12 @@ endfunction()
 # The two rules with a number can have two with a level each, such as 512 WARN
 # 1024 FAIL for MAX_STACK_BYTES, and 80 WARN 60 FAIL for MIN_COVERAGE.
 #
+# MAX_STACK_BYTES is for the stack of one function, not of the program, as calls add up, and
+# without end where there is recursion, which RECURSION reports. The size depends on the
+# optimization, and sanitizers make it larger. The build stops at the number for FAIL. The
+# checks compile C++ as the build does, and C with GCC at -O1, for its analyzer, so a size
+# there can differ a little from the one in the build.
+#
 # The narrowest scope that has the rule wins. Of two groups, the stricter one does, and
 # of two patterns, the longer one. In the same scope, CHECK wins over the rule that the
 # check belongs to. A policy that is looser than what holds without it needs BECAUSE,
@@ -707,6 +713,21 @@ endfunction()
 
 # ---- In the build ------------------------------------------------------------
 
+# Sets OUT_VAR to the compiler warnings that the rules and the CHECKs name, without those
+# of GCC's analyzer. Call it with behaviourChecks.cmake included.
+function(_behaviour_list_warnings OUT_VAR)
+    set(WARNINGS ${_BEHAVIOUR_PATTERN_WARNINGS})
+    foreach(RULE_NAME IN LISTS _BEHAVIOUR_RULES)
+        list(APPEND WARNINGS ${_BEHAVIOUR_CHECKS_${RULE_NAME}})
+    endforeach()
+    get_property(NAMES GLOBAL PROPERTY _BEHAVIOUR_CHECK_NAMES)
+    list(APPEND WARNINGS ${NAMES})
+    list(FILTER WARNINGS INCLUDE REGEX "^-W[^*]+$")
+    list(FILTER WARNINGS EXCLUDE REGEX "^-Wanalyzer-")
+    list(REMOVE_DUPLICATES WARNINGS)
+    set(${OUT_VAR} "${WARNINGS}" PARENT_SCOPE)
+endfunction()
+
 # Sets OUT_VAR to the sources in DIRS that the targets in DIR and below compile, each as
 # <target>|<file>, and once for each directory of targets. Those of submodules and in the
 # build directory are someone else's.
@@ -852,16 +873,8 @@ function(_behaviour_add_build_flags)
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
     include(CheckCompilerFlag)
 
-    set(WARNINGS ${_BEHAVIOUR_PATTERN_WARNINGS})
-    foreach(RULE_NAME IN LISTS _BEHAVIOUR_RULES)
-        list(APPEND WARNINGS ${_BEHAVIOUR_CHECKS_${RULE_NAME}})
-    endforeach()
-    get_property(NAMES GLOBAL PROPERTY _BEHAVIOUR_CHECK_NAMES)
-    list(APPEND WARNINGS ${NAMES})
     # GCC's analyzer doesn't run in the build.
-    list(FILTER WARNINGS INCLUDE REGEX "^-W[^*]+$")
-    list(FILTER WARNINGS EXCLUDE REGEX "^-Wanalyzer-")
-    list(REMOVE_DUPLICATES WARNINGS)
+    _behaviour_list_warnings(WARNINGS)
 
     _behaviour_read_owners()
     _behaviour_find_sources(SOURCES "${CMAKE_SOURCE_DIR}" "${DIRS}")
@@ -997,6 +1010,57 @@ function(_behaviour_wants_flawfinder OUT_VAR)
     set(${OUT_VAR} ${IS_WANTED} PARENT_SCOPE)
 endfunction()
 
+# Sets OUT_VAR to the options that have the compiler of LANGUAGE look for what is above OFF
+# in some scope, for the checks. The report gives each warning its level, or leaves it out.
+# -Wframe-larger-than takes one number, so it gets the lowest of MAX_STACK_BYTES. Without a
+# compiler for the language, there are none.
+function(_behaviour_find_check_warnings OUT_VAR LANGUAGE)
+    set(${OUT_VAR} "" PARENT_SCOPE)
+    get_property(LANGUAGES GLOBAL PROPERTY ENABLED_LANGUAGES)
+    if(NOT "${LANGUAGE}" IN_LIST LANGUAGES)
+        return()
+    endif()
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+    include(CheckCompilerFlag)
+
+    set(LOWEST "")
+    _behaviour_get(COUNT COUNT)
+    if(COUNT)
+        foreach(NUMBER RANGE 1 ${COUNT})
+            _behaviour_get(SUBJECT "POLICY_${NUMBER}_SUBJECT")
+            _behaviour_get(LIMIT "POLICY_${NUMBER}_LIMIT")
+            if("${SUBJECT}" STREQUAL "MAX_STACK_BYTES" AND NOT "${LIMIT}" STREQUAL ""
+               AND ("${LOWEST}" STREQUAL "" OR LIMIT LESS LOWEST))
+                set(LOWEST "${LIMIT}")
+            endif()
+        endforeach()
+    endif()
+
+    _behaviour_list_warnings(WARNINGS)
+    set(FOUND)
+    foreach(WARNING IN LISTS WARNINGS)
+        _behaviour_is_run(IS_RUN "${WARNING}")
+        if(NOT IS_RUN)
+            continue()
+        endif()
+        set(OPTION "${WARNING}")
+        set(PROBE "${WARNING}")
+        if("${WARNING}" STREQUAL "-Wframe-larger-than")
+            # A CHECK has no number if no scope gives its rule one.
+            if("${LOWEST}" STREQUAL "")
+                continue()
+            endif()
+            set(OPTION "${WARNING}=${LOWEST}")
+            set(PROBE "${WARNING}=1024")
+        endif()
+        _behaviour_has_warning(IS_KNOWN ${LANGUAGE} "${PROBE}")
+        if(IS_KNOWN)
+            list(APPEND FOUND "${OPTION}")
+        endif()
+    endforeach()
+    set(${OUT_VAR} "${FOUND}" PARENT_SCOPE)
+endfunction()
+
 # Finds what the tools have to run, for add_static_analysis(). Sets
 #   <PREFIX>_TIDY          the checks of clang-tidy to run
 #   <PREFIX>_TIDY_QUICK    those of them that don't wait for the push
@@ -1006,6 +1070,8 @@ endfunction()
 #   <PREFIX>_CPPCHECK_OFF  the checks of Cppcheck that aren't wanted
 #   <PREFIX>_CPPCHECK_IN_QUICK
 #                          whether any of its checks doesn't wait for the push
+#   <PREFIX>_C_WARNINGS    the options that have the compiler look for what is wanted
+#   <PREFIX>_CXX_WARNINGS  the same for C++
 # and has what the report needs to know written to the file SETTINGS. GCC is the C compiler
 # if it is GCC, and else empty. Which checks there are, the tools say themselves.
 function(_behaviour_find_tool_checks PREFIX TIDY CPPCHECK GCC SETTINGS)
@@ -1069,6 +1135,10 @@ function(_behaviour_find_tool_checks PREFIX TIDY CPPCHECK GCC SETTINGS)
     # Not all of the subsystems may be there yet, so it is written later.
     _behaviour_set(SETTINGS_FILE "${SETTINGS}")
 
+    foreach(LANGUAGE C CXX)
+        _behaviour_find_check_warnings(WARNINGS ${LANGUAGE})
+        set(${PREFIX}_${LANGUAGE}_WARNINGS "${WARNINGS}" PARENT_SCOPE)
+    endforeach()
     set(${PREFIX}_TIDY "${TIDY_CHECKS}" PARENT_SCOPE)
     set(${PREFIX}_TIDY_QUICK "${TIDY_QUICK_CHECKS}" PARENT_SCOPE)
     set(${PREFIX}_ANALYZER ${ANALYZER} PARENT_SCOPE)

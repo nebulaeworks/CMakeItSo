@@ -84,7 +84,9 @@ endfunction()
 #                for C (with -fanalyzer if it is GCC), clang-tidy without the
 #                Clang static analyzer, Cppcheck, Flawfinder, and source files
 #                that depend on each other in a loop. With behaviour policies,
-#                their steps say what waits for check-full
+#                it also compiles C++, has the compiler look for what they ask
+#                for, whatever flags the project has, and their steps say what
+#                waits for check-full
 #   check-full   the same with the Clang static analyzer added, on
 #                FULL_SOURCE_DIRS as well, then a sanitized build and its tests
 #   metrics      the most complex and longest functions, those with the most
@@ -255,6 +257,7 @@ function(add_static_analysis)
     set(TIDY_QUICK_ARGS)
     set(TIDY_FULL_ARGS)
     set(COMPILER_ARGS)
+    set(CXX_COMPILER_ARGS)
     set(CPPCHECK_SUPPRESSIONS)
     set(REPORT_ARGS)
     set(QUICK_LEFT_OUT)
@@ -299,7 +302,12 @@ function(add_static_analysis)
             set(ANALYZER ON)
         endif()
         list(JOIN WANTED_ANALYZER_OFF "," ANALYZER_OFF)
-        set(COMPILER_ARGS -DANALYZER=${ANALYZER} -DANALYZER_OFF=${ANALYZER_OFF} "${BUILD_ARGS}")
+        list(JOIN WANTED_C_WARNINGS "," C_WARNINGS)
+        list(JOIN WANTED_CXX_WARNINGS "," CXX_WARNINGS)
+        set(COMPILER_ARGS -DANALYZER=${ANALYZER} -DANALYZER_OFF=${ANALYZER_OFF}
+            "-DWARNINGS=${C_WARNINGS}" "${BUILD_ARGS}")
+        # GCC's analyzer is only for C.
+        set(CXX_COMPILER_ARGS -DANALYZER=OFF "-DWARNINGS=${CXX_WARNINGS}" "${BUILD_ARGS}")
 
         foreach(ID IN LISTS WANTED_CPPCHECK_OFF)
             list(APPEND CPPCHECK_SUPPRESSIONS "--suppress=${ID}")
@@ -308,6 +316,8 @@ function(add_static_analysis)
     _add_policy_dependency(TIDY_QUICK_DEPENDS ${HAS_POLICIES} tidy-quick "${TIDY_QUICK_ARGS}")
     _add_policy_dependency(TIDY_FULL_DEPENDS ${HAS_POLICIES} tidy-full "${TIDY_FULL_ARGS}")
     _add_policy_dependency(COMPILER_DEPENDS ${HAS_POLICIES} compiler "${COMPILER_ARGS}")
+    _add_policy_dependency(CXX_COMPILER_DEPENDS ${HAS_POLICIES} compiler-cxx
+        "${CXX_COMPILER_ARGS}")
     _add_policy_dependency(CPPCHECK_DEPENDS ${HAS_POLICIES} cppcheck "${CPPCHECK_SUPPRESSIONS}")
 
     set(SHARED_RESULTS)
@@ -331,6 +341,13 @@ function(add_static_analysis)
             _add_file_check(SHARED_RESULTS compiler "${CMAKE_C_COMPILER_ID}" "${FILE}" COMPILED
                 ARGS ${COMPILER_ARGS} DEPENDS ${COMPILER_DEPENDS})
         endforeach()
+        # Without policies, clang-tidy says what there is to say about C++.
+        if(HAS_POLICIES)
+            foreach(FILE IN LISTS CXX_SOURCES)
+                _add_file_check(SHARED_RESULTS compiler "${CMAKE_CXX_COMPILER_ID}" "${FILE}"
+                    COMPILED ARGS ${CXX_COMPILER_ARGS} DEPENDS ${CXX_COMPILER_DEPENDS})
+            endforeach()
+        endif()
         # Without policies, clang-tidy's file can limit functions, which isn't for
         # tests. The policies leave that to the architecture.
         set(TIDY_CHECK tidy-unlimited)
@@ -410,7 +427,7 @@ function(add_static_analysis)
         list(APPEND SHARED_RESULTS "${RESULTS_DIR}/flawfinder.txt")
     endif()
 
-    # The compiler check leaves an object file next to each C result.
+    # The compiler check leaves an object file next to each result.
     list(JOIN CHECKED_FILES "\n" CHECKED_LINES)
     file(WRITE "${RESULTS_DIR}/checked-files.txt" "${CHECKED_LINES}\n")
     # It only needs the objects, and mustn't have quick run what it leaves out.
