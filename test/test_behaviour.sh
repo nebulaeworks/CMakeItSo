@@ -378,7 +378,7 @@ accepted "everything there is" \
     "'behaviour_preset(recommended)' \
      'behaviour_policy(GLOBAL MAX_STACK_BYTES 512 WARN 1024 FAIL)' \
      'behaviour_policy(GLOBAL MIN_COVERAGE 80 WARN 60 FAIL)' \
-     'behaviour_policy(GLOBAL LEAK WARN AT PUSH)' \
+     'behaviour_policy(GLOBAL LEAK WARN AT PUSH BECAUSE \"slow\")' \
      'behaviour_policy(GLOBAL RECURSION FAIL AT COMMIT BECAUSE \"r\" INSTEAD \"l\" FINAL)' \
      'behaviour_policy(PATHS test/* LOSSY_CONVERSION OFF BECAUSE \"small\")' \
      'behaviour_policy(GLOBAL CHECK bugprone-signed-bitwise OFF BECAUSE \"c\")'"
@@ -879,6 +879,169 @@ check "checks: conf/clang-tidy still chooses them" configure "" \
     "conf/clang-tidy has Checks, but the behaviour policies choose the checks"
 check "checks: conf/clang-tidy, with the policies turned off" findings "-DBEHAVIOUR_ENFORCE=OFF" \
     "add_policies && policies $preset && $macro && kind=quick" "[bugprone-macro-parentheses]"
+
+# ---- From which step on ------------------------------------------------------
+
+# stepped <quick|full> <name> <expected> <policies> <change> <patterns...>
+stepped() {
+    local kind=$1 name=$2 expected=$3 text=$4 change=$5
+    shift 5
+    check "steps: $kind: $name" "$expected" "" "include_policies && policies $text && $change" "$@"
+}
+# A leak that GCC's analyzer and Cppcheck find, in C, and one that only the Clang
+# analyzer finds, in C++.
+leaks='replace src/scale.c "#include \"kit/scale.h\"" "#include \"kit/scale.h\"
+
+#include <stdlib.h>" && last src/scale.c "
+int kept(void);
+int kept(void) {
+    const int *value = calloc(1, sizeof *value);
+    return value ? *value : 0;
+}" && last src/label.cpp "
+namespace {
+int *make(int value) { return new int(value); }
+} // namespace
+
+int held(int value);
+int held(int value) {
+    const int *made = make(value);
+    return *made;
+}"'
+use_after_free='replace src/scale.c "#include \"kit/scale.h\"" "#include \"kit/scale.h\"
+
+#include <stdlib.h>" && last src/scale.c "
+int after_free(void);
+int after_free(void) {
+    int *value = calloc(1, sizeof *value);
+    if (!value) {
+        return 0;
+    }
+    free(value);
+    return *value;
+}"'
+# What quick's run of clang-tidy and its report are given.
+quick_tidy='afterwards() { cat build/static-analysis/behaviour/tidy-quick.txt; }'
+quick_results='afterwards() { cat build/static-analysis/quick-results.txt; }'
+c_leak="Seen by: -Wanalyzer-malloc-leak, cppcheck-memleak"
+c_leak_by_all="Seen by: -Wanalyzer-malloc-leak, clang-analyzer-unix.Malloc, cppcheck-memleak"
+analyzer_leak="Seen by: clang-analyzer-cplusplus.NewDeleteLeaks"
+
+stepped quick "without AT, as before" findings "$preset" "$leaks" \
+    "$c_leak" "!NewDeleteLeaks" "1 finding."
+late_leaks="$preset 'behaviour_policy(GLOBAL LEAK WARN AT PUSH BECAUSE \"slow\")'"
+stepped quick "leaks at the push" pass "$late_leaks" "$leaks" "No findings" "!leak"
+stepped full "leaks at the push" findings "$late_leaks" \
+    "$leaks" "$c_leak_by_all" "$analyzer_leak" "2 findings."
+stepped quick "leaks at the commit" findings \
+    "$preset 'behaviour_policy(GLOBAL LEAK WARN AT COMMIT)'" "$leaks && last src/scale.c '$divides'" \
+    "$c_leak_by_all" "$analyzer_leak" "!DivideZero" "2 findings."
+stepped quick "the other checks of the analyzer stay out" pass \
+    "$preset 'behaviour_policy(GLOBAL LEAK WARN AT COMMIT)'" "$quick_tidy" \
+    "clang-analyzer-cplusplus.NewDeleteLeaks" "clang-analyzer-unix.Malloc" \
+    "!clang-analyzer-core.DivideZero" "!clang-analyzer-core.NullDereference"
+stepped quick "a check of two rules, one at the commit" findings \
+    "$preset 'behaviour_policy(GLOBAL LEAK WARN AT COMMIT)'" "$use_after_free" \
+    "cppcheck-deallocret" "!clang-analyzer-unix.Malloc" "1 finding."
+stepped quick "what the compiler finds at the build" findings \
+    "$preset 'behaviour_policy(GLOBAL MEMORY_ERROR WARN AT BUILD)'" "$use_after_free" \
+    "clang-analyzer-unix.Malloc" "cppcheck-deallocret" "1 finding."
+stepped quick "a step for some paths" findings \
+    "$late_leaks 'behaviour_policy(PATHS src/label* LEAK WARN AT COMMIT)'" \
+    "$leaks" "$analyzer_leak" "!memleak" "1 finding."
+stepped quick "a check at the push" findings \
+    "$preset 'behaviour_policy(GLOBAL CHECK cppcheck-memleak WARN AT PUSH BECAUSE \"t\")'" \
+    "$leaks" "Seen by: -Wanalyzer-malloc-leak" "!memleak" "1 finding."
+
+# Every rule of the preset.
+all_at_push=$preset
+for rule in MEMORY_ERROR UNINITIALISED LEAK BAD_ARITHMETIC LOSSY_CONVERSION MISSED_CASE \
+    IGNORED_FAILURE SUSPICIOUS_CODE MISSING_CONST WASTED_WORK NOT_PORTABLE; do
+    all_at_push+=" 'behaviour_policy(GLOBAL $rule WARN AT PUSH BECAUSE \"t\")'"
+done
+stepped quick "everything at the push" pass "$all_at_push" "add_defects && $quick_results" \
+    "No findings" "compiler/src/scale.c" "!cppcheck.txt" "!tidy-quick/"
+stepped full "everything at the push" findings "$all_at_push" "add_defects" \
+    "[memory-error]" "[not-portable]" "cppcheck-memleak"
+copied="$preset 'behaviour_policy(GLOBAL UNSAFE_CALL WARN AT PUSH)'"
+stepped quick "Flawfinder at the push" pass "$copied" "$copies && $quick_results" \
+    "No findings" "cppcheck.txt" "!flawfinder.txt"
+stepped full "Flawfinder at the push" findings "$copied" "$copies" \
+    "[unsafe-call] Seen by: clang-analyzer-security.insecureAPI.strcpy, flawfinder-strcpy"
+
+rejected "a step before the commit for a rule without compiler warnings" \
+    "'behaviour_policy(GLOBAL LEAK WARN AT BUILD)'" \
+    "behaviour_policy(GLOBAL LEAK): AT BUILD is only for what the compiler finds, and no compiler warning belongs to LEAK"
+rejected "a check at the build that isn't the compiler's" \
+    "'behaviour_policy(GLOBAL CHECK bugprone-use-after-move WARN AT BUILD)'" \
+    "behaviour_policy(GLOBAL CHECK bugprone-use-after-move): AT BUILD is only for what the compiler finds, and bugprone-use-after-move isn't a compiler warning"
+rejected "a check of GCC's analyzer at the build" \
+    "'behaviour_policy(GLOBAL CHECK -Wanalyzer-malloc-leak WARN AT BUILD)'" \
+    "-Wanalyzer-malloc-leak isn't a compiler warning"
+rejected "the sanitized tests at a commit" "'behaviour_policy(GLOBAL SANITIZED_TESTS FAIL AT COMMIT)'" \
+    "behaviour_policy(GLOBAL SANITIZED_TESTS): SANITIZED_TESTS can only be AT PUSH"
+rejected "the sanitized tests at the build" "'behaviour_policy(GLOBAL SANITIZED_TESTS FAIL AT BUILD)'" \
+    "behaviour_policy(GLOBAL SANITIZED_TESTS): SANITIZED_TESTS can only be AT PUSH"
+rejected "coverage at a commit" "'behaviour_policy(GLOBAL MIN_COVERAGE 80 FAIL AT COMMIT)'" \
+    "behaviour_policy(GLOBAL MIN_COVERAGE): MIN_COVERAGE can only be AT PUSH"
+accepted "steps that can be" \
+    "'behaviour_policy(GLOBAL LOSSY_CONVERSION WARN AT BUILD)' \
+     'behaviour_policy(GLOBAL FLOAT_EQUALITY FAIL AT BUILD)' \
+     'behaviour_policy(GLOBAL CHECK clang-diagnostic-shadow WARN AT BUILD)' \
+     'behaviour_policy(GLOBAL SANITIZED_TESTS FAIL AT PUSH)' \
+     'behaviour_policy(GLOBAL MIN_COVERAGE 80 FAIL AT PUSH)'"
+
+# A later step is looser.
+waits="(some checks would wait longer), so it needs BECAUSE"
+rejected "a later step than the preset's" "$preset 'behaviour_policy(GLOBAL LEAK WARN AT PUSH)'" \
+    "behaviour_policy(GLOBAL LEAK) is looser than behaviour_preset(recommended) $waits"
+rejected "a later step than a final one" \
+    "'behaviour_policy(GLOBAL LEAK FAIL FINAL)' \
+     'behaviour_policy(PATHS src/* LEAK FAIL AT PUSH BECAUSE \"b\")'" \
+    "behaviour_policy(PATHS src/* LEAK) is looser than what applies there (some checks would wait longer), which is FINAL with behaviour_policy(GLOBAL LEAK)"
+# Without AT, the Clang analyzer's checks are back at the push.
+rejected "the analyzer back at the push" \
+    "'behaviour_policy(GLOBAL LEAK WARN AT COMMIT)' 'behaviour_policy(PATHS src/* LEAK WARN)'" \
+    "behaviour_policy(PATHS src/* LEAK) is looser than behaviour_policy(GLOBAL LEAK) $waits"
+rejected "the compiler's warnings out of the build" \
+    "'behaviour_policy(GLOBAL MEMORY_ERROR FAIL)' \
+     'behaviour_policy(PATHS src/* MEMORY_ERROR FAIL AT COMMIT)'" \
+    "behaviour_policy(PATHS src/* MEMORY_ERROR) is looser than behaviour_policy(GLOBAL MEMORY_ERROR) $waits"
+rejected "a warning out of the build" \
+    "'behaviour_policy(GLOBAL FLOAT_EQUALITY WARN AT BUILD)' \
+     'behaviour_policy(PATHS src/* FLOAT_EQUALITY WARN)'" \
+    "behaviour_policy(PATHS src/* FLOAT_EQUALITY) is looser than behaviour_policy(GLOBAL FLOAT_EQUALITY) $waits"
+rejected "a check that waits longer than its rule" \
+    "'behaviour_policy(GLOBAL LEAK WARN)' \
+     'behaviour_policy(PATHS test/* CHECK cppcheck-memleak WARN AT PUSH)'" \
+    "behaviour_policy(PATHS test/* CHECK cppcheck-memleak) is looser than behaviour_policy(GLOBAL LEAK) $waits"
+accepted "a later step with a reason" \
+    "$preset 'behaviour_policy(GLOBAL LEAK WARN AT PUSH BECAUSE \"slow\")'"
+accepted "a step that isn't later needs no reason" \
+    "$preset 'behaviour_policy(GLOBAL LEAK WARN AT COMMIT)' \
+     'behaviour_policy(GLOBAL MEMORY_ERROR WARN AT BUILD)' \
+     'behaviour_policy(GLOBAL SANITIZED_TESTS FAIL AT PUSH)' \
+     'behaviour_policy(GLOBAL UNSAFE_CALL WARN AT PUSH)' \
+     'behaviour_policy(GLOBAL LOSSY_CONVERSION WARN AT COMMIT)' \
+     'behaviour_policy(PATHS src/* LOSSY_CONVERSION WARN)'"
+# Of two groups at the same level, the one that checks sooner holds, whichever it is.
+queries=""
+for rule in LEAK RECURSION MEMORY_ERROR UNINITIALISED; do
+    queries+=" \"$rule - wire/src/wire.c\""
+done
+check "steps: two groups" pass "" \
+    "$subsystems && $with_policies && print_levels && last CMakeLists.txt 'print_levels($queries)' &&
+     policies 'behaviour_policy(GROUP portable LEAK WARN AT PUSH)' \
+         'behaviour_policy(GROUP sound LEAK WARN AT COMMIT)' \
+         'behaviour_policy(GROUP portable RECURSION WARN AT COMMIT)' \
+         'behaviour_policy(GROUP sound RECURSION WARN AT PUSH)' \
+         'behaviour_policy(GROUP portable MEMORY_ERROR FAIL)' \
+         'behaviour_policy(GROUP sound MEMORY_ERROR FAIL AT COMMIT)' \
+         'behaviour_policy(GROUP portable UNINITIALISED FAIL AT COMMIT)' \
+         'behaviour_policy(GROUP sound UNINITIALISED FAIL)'" \
+    "LEAK - wire/src/wire.c is WARN <> <> COMMIT." \
+    "RECURSION - wire/src/wire.c is WARN <> <> COMMIT." \
+    "MEMORY_ERROR - wire/src/wire.c is FAIL <> <> COMMIT." \
+    "UNINITIALISED - wire/src/wire.c is FAIL <> <> COMMIT."
 
 # ---- What a finding is worth -------------------------------------------------
 
