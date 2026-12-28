@@ -1616,4 +1616,176 @@ src/scale.c | bugprone-macro-parentheses | $macro_line'" \
     "<rule> | <path> | <reason> | <the line of code>"
 kept "only comments left in reviewed.txt" pass "$preset" "review '# Why.'" "No findings"
 
+# ---- What the tests show -----------------------------------------------------
+
+# tested <name> <expected> <policies> <change> <patterns...>
+tested() {
+    local kind=full name=$1 expected=$2 text=$3 change=$4
+    shift 4
+    check "tests: $name" "$expected" "" "include_policies && policies $text && $change" "$@"
+}
+fails='replace test/kit_test.cpp "== 150" "== 151"'
+failed="CMakeLists.txt: error: the test kit_test fails in the sanitized build [sanitized-tests]"
+flaky="'behaviour_policy(GLOBAL SANITIZED_TESTS WARN BECAUSE \"flaky\")'"
+# Says so if the sanitized build has been configured.
+was_sanitized='afterwards() { [[ ! -f build/sanitized/CMakeCache.txt ]] || echo "was sanitized"; }'
+# Breaks only the sanitized build.
+only_sanitized='last test/kit_test.cpp "
+#ifdef __SANITIZE_ADDRESS__
+#error only with sanitizers
+#endif"'
+
+tested "a test that fails" findings "$preset" "$fails" \
+    "$failed" "Why: the sanitizers only see what the tests run" \
+    "Instead: Fix what the test shows. If there are no tests, write one" \
+    "build/sanitized/Testing/Temporary/LastTest.log" "1 finding." "!could not finish"
+tested "what only a sanitizer sees" findings "$preset" "$outside" \
+    "$failed" "src/pick.c:4:15: runtime error: index 2 out of bounds" "!could not finish"
+tested "two tests that fail, with findings" findings "$preset" \
+    "$fails && $macro"' && last CMakeLists.txt "add_test(NAME \"odd; [one] <&>\" COMMAND kit_test)"' \
+    "$failed" "the test odd; [one] <&> fails in the sanitized build [sanitized-tests]" \
+    "[suspicious-code]" "3 findings."
+# A test can log errors that it expects, and says at the end what is wrong.
+chatty='replace test/kit_test.cpp "int main() {" "#include <cstdio>
+
+int main() {
+    std::puts(\"error: this one is expected\");
+    for (int i = 0; i < 20; i++) {
+        std::puts(\"still going\");
+    }
+    std::puts(\"the gain is wrong\");" && '"$fails"
+tested "what a failed test said last" findings "$preset" "$chatty" \
+    "$failed" "the gain is wrong" "!this one is expected"
+tested "a test that can't be run" findings "$preset" \
+    'last CMakeLists.txt "add_test(NAME gone COMMAND nothing-there)"' \
+    "the test gone fails in the sanitized build (Unable to find executable) [sanitized-tests]" \
+    "1 finding."
+tested "no tests" findings "$preset" \
+    'replace CMakeLists.txt "add_test(NAME kit_test COMMAND kit_test)" ""' \
+    "CMakeLists.txt: error: there are no tests, so the sanitizers have nothing to see [sanitized-tests]" \
+    "1 finding."
+tested "none of the tests run" findings "$preset" \
+    'last CMakeLists.txt "set_tests_properties(kit_test PROPERTIES DISABLED ON)"' \
+    "none of the tests run, so the sanitizers have nothing to see [sanitized-tests]"
+tested "a note" pass \
+    "$preset 'behaviour_policy(GLOBAL SANITIZED_TESTS INFO BECAUSE \"t\")'" "$fails" \
+    "1 note" "No findings"
+tested "turned off" pass \
+    "$preset 'behaviour_policy(GLOBAL SANITIZED_TESTS OFF BECAUSE \"t\")'" \
+    "$fails && $was_sanitized" "No findings" "!was sanitized"
+tested "nothing asks for tests" pass "'behaviour_policy(GLOBAL LEAK WARN)'" \
+    "$fails && $was_sanitized" "No findings" "!was sanitized"
+quick "not the tests" pass "include_policies && policies $preset && $fails" "No findings"
+tested "a sanitized build that fails" stuck "$preset" "$only_sanitized && $macro" \
+    "only with sanitizers" "[suspicious-code]" "check-full could not finish:"
+tested "a sanitized build that fails, and an accepted test" stuck "$preset $flaky" \
+    "$only_sanitized && accept 'sanitized-tests | GLOBAL | it is flaky | *'" \
+    "check-full could not finish:" "!no longer matches"
+tested "from the target" findings "$preset" \
+    "$fails"' && run_check() { cmake --build build --target check-full || return 1; }' \
+    "$failed"
+
+tested "the line that keeps one" findings "$preset $flaky" "$fails" \
+    "CMakeLists.txt: warning: the test kit_test fails in the sanitized build [sanitized-tests]" \
+    "To keep it, add this to conf/behaviour_accepted.txt, with the reason: sanitized-tests | GLOBAL | <why it is right here> | *"
+tested "accepted" pass "$preset $flaky" \
+    "$fails && accept 'sanitized-tests | GLOBAL | it is flaky | *' &&
+     afterwards() { cat build/static-analysis/full-report.txt; }" \
+    "No findings" "Accepted, as conf/behaviour_accepted.txt says:" "the test kit_test fails"
+tested "not accepted at FAIL" findings "$preset" \
+    "$fails && accept 'sanitized-tests | GLOBAL | it is flaky | *'" \
+    "conf/behaviour_accepted.txt:1: error: sanitized-tests is FAIL at GLOBAL, which can't be accepted [accepted]" \
+    "$failed" "2 findings."
+tested "an entry that matches nothing" findings "$preset $flaky" \
+    "accept 'sanitized-tests | GLOBAL | it is flaky | *'" \
+    "conf/behaviour_accepted.txt:1: $unused" "1 finding."
+
+# The fixture's test covers all of src. spare() is not called, so 5 of 9 lines are run
+# once it is there.
+add_coverage='replace CMakeLists.txt "add_static_analysis(" "include(coverage)
+add_coverage_target(TESTS kit_test TARGETS kit kit_test SOURCE_DIRS src)
+add_static_analysis("'
+spare='printf "%s\n" "int spare(int value);" "int spare(int value) {" "    value += 1;" \
+    "    value += 2;" "    return value;" "}" > src/spare.c'
+# covered <name> <expected> <policies> <change> <patterns...>
+covered() {
+    local kind=full name=$1 expected=$2 text=$3 change=$4
+    shift 4
+    check "coverage: $name" "$expected" "-DENABLE_COVERAGE=ON" \
+        "include_policies && policies $text && $add_coverage && $change" "$@"
+}
+enough() { echo "'behaviour_policy(GLOBAL MIN_COVERAGE $1)'"; }
+of_project="coverage of the project is 55.5% (5 of 9 lines)"
+
+covered "above the numbers" pass "$(enough '55 WARN 40 FAIL')" "$spare" "No findings"
+covered "all of it" pass "$(enough '100 FAIL')" "true" "No findings"
+covered "between the numbers" findings "$(enough '80 WARN 50 FAIL')" "$spare" \
+    "CMakeLists.txt: warning: $of_project, under 80% [min-coverage]" \
+    "Lines not run: src/spare.c: 4 of 4" "build/Testing/coverage/index.html" \
+    "Why: what no test runs, no one has seen working" \
+    "Instead: Test the lines that are listed in the coverage report" \
+    "To keep it, add this to conf/behaviour_accepted.txt, with the reason: min-coverage | GLOBAL | <why it is right here> | *" \
+    "1 finding."
+covered "below the numbers" findings "$(enough '80 WARN 60 FAIL')" "$spare" \
+    "CMakeLists.txt: error: $of_project, under 60% [min-coverage]" "!To keep it"
+covered "a note" pass "$(enough '80 INFO')" "$spare" "1 note" "No findings"
+covered "a path with a number of its own" findings \
+    "$(enough '90 FAIL') 'behaviour_policy(PATHS src/spare.c MIN_COVERAGE 50 FAIL BECAUSE \"new\")'" \
+    "$spare" \
+    "coverage of src/spare.c is 0.0% (0 of 4 lines), under 50% [min-coverage]" \
+    "1 finding." "!coverage of the project"
+covered "a path that is left out" pass \
+    "$(enough '90 FAIL') 'behaviour_policy(PATHS src/spare.c MIN_COVERAGE OFF BECAUSE \"new\")'" \
+    "$spare" "No findings"
+covered "the policy's own words" findings \
+    "'behaviour_policy(PATHS src/* MIN_COVERAGE 80 FAIL BECAUSE \"it flies\" INSTEAD \"Test it\")'" \
+    "$spare" "coverage of src/* is 55.5%" "Why: it flies Instead: Test it"
+covered "accepted" pass "$(enough '80 WARN')" \
+    "$spare && accept 'min-coverage | GLOBAL | it is new | *'" "No findings"
+covered "the history's report, without subsystems" pass "$(enough '50 FAIL')" \
+    'afterwards() { cat build/Testing/coverage/summary.json; }' '"filename": "src/scale.c"'
+covered "a path that isn't in the report" findings \
+    "'behaviour_policy(PATHS test/* MIN_COVERAGE 50 WARN)'" "true" \
+    "CMakeLists.txt: warning: coverage of test/* can't be measured: none of its files are in the report [min-coverage]" \
+    "SOURCE_DIRS" "TARGETS"
+covered "with a test that fails" findings "$preset $(enough '80 FAIL')" "$fails" \
+    "$failed" \
+    "coverage of the project can't be measured: the coverage target failed [min-coverage]" \
+    "2 findings." "!could not finish"
+covered "a warning at FAIL that stops the build" findings \
+    "$(enough '80 FAIL') 'behaviour_policy(GLOBAL CHECK -Wunused-variable FAIL)'" "$unused_in_c" \
+    "src/scale.c:10: error: unused variable 'half'" \
+    "coverage of the project can't be measured: the coverage target failed [min-coverage]" \
+    "!could not finish"
+# Counts of an earlier run must not hide that a test no longer calls a function.
+calls='replace test/kit_test.cpp "int main() {" "extern \"C\" int spare(int value);
+
+int main() {" && replace test/kit_test.cpp "scales && labels" "scales && labels && spare(1) == 4"'
+covered "not the counts of an earlier run" findings "$(enough '80 FAIL')" \
+    "$spare && cp test/kit_test.cpp without && $calls && "'run_check() {
+        cmake/check full --all | grep -q "No findings" || return 2
+        cp without test/kit_test.cpp
+        cmake/check full --all
+    }' "$of_project, under 80%"
+covered "nothing asks for it" pass "$(enough 'OFF')" \
+    "$spare && $show_commands" "No findings"
+
+quick "no coverage" pass \
+    "include_policies && policies $(enough '80 FAIL') && $add_coverage && $spare" "No findings"
+tested "coverage that is turned off" findings "$(enough '80 WARN 60 FAIL')" "$add_coverage" \
+    "CMakeLists.txt: error: coverage of the project can't be measured: coverage is turned off [min-coverage]" \
+    "To turn it on: configure with -DENABLE_COVERAGE=ON" "1 finding."
+tested "coverage without a target" findings "$(enough '80 WARN')" "true" \
+    "CMakeLists.txt: warning: coverage of the project can't be measured: add_coverage_target() is never called [min-coverage]" \
+    "To turn it on: call add_coverage_target()"
+with_subsystem_coverage='replace CMakeLists.txt "SOURCE_DIRS src)" "SOURCE_DIRS src wire audio)" &&
+    replace CMakeLists.txt "TARGETS kit kit_test SOURCE" "TARGETS kit kit_test wire audio SOURCE"'
+covered "a subsystem" findings \
+    "'behaviour_policy(SUBSYSTEM wire MIN_COVERAGE 80 FAIL)'" \
+    "$subsystems && $with_subsystem_coverage" \
+    "coverage of subsystem wire is 0.0%" "wire/src/wire.c:" "1 finding."
+covered "a group" findings "'behaviour_policy(GROUP sound MIN_COVERAGE 80 WARN)'" \
+    "$subsystems && $with_subsystem_coverage" \
+    "coverage of group sound is 0.0%" "min-coverage | GROUP sound | <why" "1 finding."
+
 finish

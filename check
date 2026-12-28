@@ -6,7 +6,8 @@
 # the metrics history.
 #
 # Unlike the check-full target, `check full` tests the sanitized build even if
-# there are findings, so that neither hides the other's results.
+# there are findings, so that neither hides the other's results. With behaviour
+# policies the target does too, and `full` runs what they ask of the tests.
 
 usage() {
     cat <<'EOF'
@@ -16,7 +17,8 @@ usage: check [quick|full] [--all] [-B <build directory>]
                      [-B <build directory>]
 
   quick         for use between edits (default)
-  full          everything, including the tests in a sanitized build
+  full          everything, including the tests in a sanitized build, or what
+                behaviour policies ask of the tests
   architecture  the project's architecture policies
   history       the metrics of the last 20 commits that have been measured
   --all         list every finding or commit, not just the first 20

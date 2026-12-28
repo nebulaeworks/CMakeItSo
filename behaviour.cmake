@@ -40,6 +40,18 @@
 #         percents
 #
 # Without a preset, everything is OFF that the project doesn't set.
+#
+# SANITIZED_TESTS has check-full build the project with the build type Sanitized (see
+# add_sanitized_build_type()) and run its tests there. A test that fails is a finding, and
+# so is a project without tests. Where the rule is OFF, there is no sanitized build.
+#
+# MIN_COVERAGE has check-full run the coverage target (see add_coverage_target()). Each
+# file counts for the policy that holds for it, and the lines of the files of a policy are
+# added up. A policy whose files can't be measured is a finding too.
+#
+# What these two find isn't about a line of code. In behaviour_accepted.txt, their entries
+# have the scope of the policy in place of the path, such as GLOBAL or SUBSYSTEM wire, and *
+# in place of the code.
 cmake_policy(VERSION 3.24)
 if(POLICY CMP0174)
     # Empty arguments stay empty.
@@ -647,7 +659,9 @@ endfunction()
 
 # Sets <PREFIX>_LEVEL, _LIMIT, _HARD_LEVEL, _HARD_LIMIT, _WHY, _INSTEAD and _AT to what
 # holds for CHECK, which belongs to the rule RULE_NAME, at a place of the subsystem OWNER
-# that PATTERNS cover. All but PREFIX can be empty.
+# that PATTERNS cover, and <PREFIX>_WHERE to the scope of the rule's policy that holds
+# there, such as SUBSYSTEM wire, or to nothing if no policy is for it. All but PREFIX can
+# be empty.
 function(_behaviour_find_level_at PREFIX RULE_NAME CHECK OWNER PATTERNS)
     _behaviour_find_groups(GROUPS "${OWNER}")
 
@@ -657,6 +671,7 @@ function(_behaviour_find_level_at PREFIX RULE_NAME CHECK OWNER PATTERNS)
     endforeach()
     set(WHY "")
     set(INSTEAD "")
+    set(WHERE "")
     if(NOT "${RULE_NAME}" STREQUAL "")
         _behaviour_get(PRESET_LEVEL "PRESET_${RULE_NAME}")
         if(PRESET_LEVEL)
@@ -688,6 +703,11 @@ function(_behaviour_find_level_at PREFIX RULE_NAME CHECK OWNER PATTERNS)
                 foreach(KEY IN LISTS _BEHAVIOUR_KEYS)
                     set(HOLDS_${KEY} "${NEW_${KEY}}")
                 endforeach()
+                _behaviour_get(WHERE "POLICY_${FOUND}_SCOPE")
+                _behaviour_get(WHERE_NAME "POLICY_${FOUND}_NAME")
+                if(NOT "${WHERE_NAME}" STREQUAL "")
+                    string(APPEND WHERE " ${WHERE_NAME}")
+                endif()
             endif()
             _behaviour_get(WHY "POLICY_${FOUND}_BECAUSE")
             _behaviour_get(INSTEAD "POLICY_${FOUND}_INSTEAD")
@@ -698,6 +718,7 @@ function(_behaviour_find_level_at PREFIX RULE_NAME CHECK OWNER PATTERNS)
     endforeach()
     set(${PREFIX}_WHY "${WHY}" PARENT_SCOPE)
     set(${PREFIX}_INSTEAD "${INSTEAD}" PARENT_SCOPE)
+    set(${PREFIX}_WHERE "${WHERE}" PARENT_SCOPE)
 endfunction()
 
 # The same as _behaviour_find_level_at(), at PATH, which is relative to the project, or
@@ -1158,7 +1179,8 @@ function(_behaviour_write_settings)
         return()
     endif()
 
-    set(PROPERTIES _BEHAVIOUR_PATTERNS _ARCH_SUBSYSTEMS _ARCH_GROUPS)
+    set(PROPERTIES _BEHAVIOUR_PATTERNS _ARCH_SUBSYSTEMS _ARCH_GROUPS _BEHAVIOUR_COUNT
+        _COVERAGE_SUMMARY _COVERAGE_PROBLEM _COVERAGE_HOW)
     foreach(RULE_NAME IN LISTS _BEHAVIOUR_RULES)
         list(APPEND PROPERTIES _BEHAVIOUR_PRESET_${RULE_NAME})
     endforeach()
@@ -1169,7 +1191,7 @@ function(_behaviour_write_settings)
                 _behaviour_get(${KEY} "POLICY_${NUMBER}_${KEY}")
             endforeach()
             list(APPEND PROPERTIES "_BEHAVIOUR_SET_${SCOPE}_${NAME}_${SUBJECT}")
-            foreach(KEY IN LISTS _BEHAVIOUR_KEYS ITEMS BECAUSE INSTEAD)
+            foreach(KEY IN LISTS _BEHAVIOUR_KEYS ITEMS SCOPE NAME SUBJECT BECAUSE INSTEAD)
                 list(APPEND PROPERTIES "_BEHAVIOUR_POLICY_${NUMBER}_${KEY}")
             endforeach()
         endforeach()

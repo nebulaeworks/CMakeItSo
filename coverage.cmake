@@ -6,6 +6,19 @@ function(add_coverage_stub REASON)
         VERBATIM)
 endfunction()
 
+# For the behaviour policy MIN_COVERAGE, records either SUMMARY, the file that the coverage
+# of each file is written to, or PROBLEM, why it can't be measured, and how to turn it on.
+# Only that of the top-level project counts.
+function(_coverage_record KEY VALUE)
+    if(NOT PROJECT_IS_TOP_LEVEL)
+        return()
+    endif()
+    set_property(GLOBAL PROPERTY _COVERAGE_${KEY} "${VALUE}")
+    if(ARGC GREATER 2)
+        set_property(GLOBAL PROPERTY _COVERAGE_HOW "${ARGV2}")
+    endif()
+endfunction()
+
 # add_coverage_target(TESTS <exes...> TARGETS <targets...> SOURCE_DIRS <dirs...>
 #                     [OUTPUT_DIR <dir>] [DEFAULT_ON_BUILD_TYPES <types...>])
 #   TESTS                  test executables, run (in order) to produce coverage data
@@ -20,6 +33,9 @@ endfunction()
 #
 # In a project with subsystems, it also adds the totals to the metrics history
 # (see architecture.cmake), if the files on disk are those of the last commit.
+#
+# The behaviour policy MIN_COVERAGE (see behaviour.cmake) has check-full build this target,
+# after removing the counts of earlier runs.
 function(add_coverage_target)
     cmake_parse_arguments(COV "" "OUTPUT_DIR" "TESTS;TARGETS;SOURCE_DIRS;DEFAULT_ON_BUILD_TYPES" ${ARGN})
     if(NOT COV_OUTPUT_DIR)
@@ -35,6 +51,8 @@ function(add_coverage_target)
     option(ENABLE_COVERAGE "Instrument targets for gcov coverage reporting" ${COVERAGE_DEFAULT})
 
     if(NOT ENABLE_COVERAGE)
+        _coverage_record(PROBLEM "coverage is turned off"
+            "configure with -DENABLE_COVERAGE=ON")
         add_coverage_stub("Coverage is disabled for '${CMAKE_BUILD_TYPE}' builds. Reconfigure with -DENABLE_COVERAGE=ON or use a build type listed in DEFAULT_ON_BUILD_TYPES.")
         return()
     endif()
@@ -42,6 +60,7 @@ function(add_coverage_target)
     find_program(GCOVR_EXECUTABLE gcovr)
     if(NOT GCOVR_EXECUTABLE)
         message(WARNING "ENABLE_COVERAGE is ON but gcovr was not found; coverage is disabled")
+        _coverage_record(PROBLEM "gcovr was not found" "install gcovr, and configure again")
         add_coverage_stub("gcovr was not found. Install it (e.g. 'pacman -S gcovr' or 'pip install gcovr') and reconfigure.")
         return()
     endif()
@@ -67,17 +86,19 @@ function(add_coverage_target)
         list(APPEND RUN_TESTS_COMMANDS COMMAND "$<TARGET_FILE:${TEST_EXE}>")
     endforeach()
 
-    set(HISTORY_ARGS)
+    # The history and the behaviour policy MIN_COVERAGE read this.
+    set(SUMMARY ${COVERAGE_DIR}/summary.json)
+    _coverage_record(SUMMARY "${SUMMARY}")
+
     set(HISTORY_COMMAND)
     get_property(HAS_SUBSYSTEMS GLOBAL PROPERTY _ARCH_STARTED)
     if(HAS_SUBSYSTEMS)
         execute_process(COMMAND ${GCOVR_EXECUTABLE} --version OUTPUT_VARIABLE GCOVR_VERSION)
         string(REGEX MATCH "[0-9.]+" GCOVR_VERSION "${GCOVR_VERSION}")
-        set(HISTORY_ARGS --json-summary ${COVERAGE_DIR}/summary.json)
         set(HISTORY_COMMAND COMMAND ${CMAKE_COMMAND}
             -DCHECK=coverage
             -DSETTINGS=${CMAKE_BINARY_DIR}/architecture/settings.cmake
-            -DREPORT=${COVERAGE_DIR}/summary.json
+            -DREPORT=${SUMMARY}
             -DTOOL=gcovr-${GCOVR_VERSION}
             -P ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/architectureCheck.cmake)
     endif()
@@ -98,11 +119,12 @@ function(add_coverage_target)
                 # rather than failing the report.
                 --gcov-ignore-parse-errors negative_hits.warn
                 --html-details ${COVERAGE_DIR}/index.html
-                ${HISTORY_ARGS}
+                --json-summary ${SUMMARY}
                 --print-summary
         ${HISTORY_COMMAND}
         WORKING_DIRECTORY ${PROJECT_BINARY_DIR}
         COMMENT "Generating coverage report"
         VERBATIM)
-    add_dependencies(coverage ${COV_TESTS})
+    # A target that no test links has to be built too, for its lines to count as not run.
+    add_dependencies(coverage ${COV_TESTS} ${COV_TARGETS})
 endfunction()

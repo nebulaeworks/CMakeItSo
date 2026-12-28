@@ -123,6 +123,11 @@ endfunction()
 # build of the sources in SOURCE_DIRS and FULL_SOURCE_DIRS. The sanitized build has no
 # behaviour policies.
 #
+# With them, check-full also runs what the tests need before it lists the findings, so
+# that what they show is among them: the sanitized build and its tests if SANITIZED_TESTS
+# asks for them, and the coverage target if MIN_COVERAGE does. A sanitized build that
+# fails still stops check-full, after the findings.
+#
 # Exceptions go in CONFIG_DIR rather than in comments in the code. Both files
 # are optional:
 #
@@ -509,16 +514,49 @@ function(add_static_analysis)
         # This one is for the tests, and the sanitizers make stacks larger.
         list(PREPEND ANALYSIS_SANITIZED_ARGS -DBEHAVIOUR_ENFORCE=OFF)
     endif()
-    add_custom_target(check-full
-        ${REPORT_FULL}
-        COMMAND ${CMAKE_COMMAND} -S ${PROJECT_SOURCE_DIR} -B ${SANITIZED_DIR}
-                -G ${CMAKE_GENERATOR} --log-level=WARNING
-                -DCMAKE_BUILD_TYPE=Sanitized ${ANALYSIS_SANITIZED_ARGS}
+    set(CONFIGURE_SANITIZED ${CMAKE_COMMAND} -S ${PROJECT_SOURCE_DIR} -B ${SANITIZED_DIR}
+        -G ${CMAKE_GENERATOR} --log-level=WARNING
+        -DCMAKE_BUILD_TYPE=Sanitized ${ANALYSIS_SANITIZED_ARGS})
+
+    # Without policies, the report comes first, and a test that fails or a build that
+    # doesn't stop the target. With them, what the tests show is findings, so they run
+    # first, and only if a policy asks for them.
+    set(TEST_FIRST)
+    set(TEST_AFTER
+        COMMAND ${CONFIGURE_SANITIZED}
         COMMAND ${CMAKE_COMMAND} --build ${SANITIZED_DIR} --parallel ${CORES}
         COMMAND ${CMAKE_CTEST_COMMAND} --test-dir ${SANITIZED_DIR}
-                --output-on-failure --parallel ${CORES}
+                --output-on-failure --parallel ${CORES})
+    set(FULL_COMMENT "Collecting the findings, then testing a sanitized build")
+    if(HAS_POLICIES)
+        set(TEST_AFTER)
+        set(FULL_COMMENT "Collecting the findings")
+        _behaviour_is_wanted(RUN_SANITIZED SANITIZED_TESTS "")
+        _behaviour_is_wanted(RUN_COVERAGE MIN_COVERAGE "")
+        if(RUN_SANITIZED OR RUN_COVERAGE)
+            set(TESTS_DIR "${RESULTS_DIR}/tests")
+            set(TEST_FIRST COMMAND ${CMAKE_COMMAND}
+                -DCHECK=run-tests
+                -DBEHAVIOUR=${REPORT_SETTINGS}
+                -DTESTS_DIR=${TESTS_DIR}
+                -DBUILD_DIR=${PROJECT_BINARY_DIR}
+                -DSANITIZED_DIR=${SANITIZED_DIR}
+                -DSANITIZED=${RUN_SANITIZED}
+                -DCOVERAGE=${RUN_COVERAGE}
+                -DCONFIG=$<CONFIG>
+                -DCTEST=${CMAKE_CTEST_COMMAND}
+                -DCORES=${CORES}
+                -P ${_ANALYSIS_RUNNER} -- ${CONFIGURE_SANITIZED})
+            list(INSERT REPORT_FULL 2 -DTESTS_DIR=${TESTS_DIR})
+            set(FULL_COMMENT "Running the tests, then collecting the findings")
+        endif()
+    endif()
+    add_custom_target(check-full
+        ${TEST_FIRST}
+        ${REPORT_FULL}
+        ${TEST_AFTER}
         DEPENDS ${FULL_RESULTS}
-        COMMENT "Collecting the findings, then testing a sanitized build"
+        COMMENT "${FULL_COMMENT}"
         USES_TERMINAL
         VERBATIM)
 endfunction()
