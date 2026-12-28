@@ -719,9 +719,10 @@ endmacro()
 # that it is about. Sets FOUND_LEVEL to FAIL, WARN, INFO or OFF, FOUND_LABEL to what the
 # finding goes by, which is its rule, FOUND_RULE to that rule, or to nothing for a style
 # check, FOUND_WHY and FOUND_INSTEAD to what the policy says, and TAGS to the names of its
-# checks, as CHECK takes them. The tool is TOOL_OF_FILE if that is Cppcheck. FOUND_LEVEL
-# stays empty for what the policies have no say in: what stops the code from being checked,
-# formatting and loops of files.
+# checks, as CHECK takes them. The tool is TOOL_OF_FILE if that is Cppcheck. With
+# IS_QUICK, what waits for the push counts as OFF. FOUND_LEVEL stays empty for what the
+# policies have no say in: what stops the code from being checked, formatting and loops of
+# files.
 macro(find_level)
     set(WRITTEN_TAGS)
     if(MESSAGE MATCHES "\\[([^][]+)\\]$")
@@ -756,6 +757,11 @@ macro(find_level)
             string(SHA1 LEVEL_KEY "${TAG_RULE}|${CHECK_ID}|${PLACE_FILE}")
             if(NOT DEFINED "LEVEL_AT_${LEVEL_KEY}")
                 _behaviour_find_level(IS "${TAG_RULE}" "${CHECK_ID}" "${PLACE_FILE}")
+                _behaviour_find_step(IS_STEP "${IS_AT}" "${CHECK_ID}" "${IS_LEVEL}")
+                # What waits for the push is off for check-quick.
+                if(IS_QUICK AND "${IS_STEP}" STREQUAL "PUSH")
+                    set(IS_LEVEL OFF)
+                endif()
                 set("LEVEL_AT_${LEVEL_KEY}" ${IS_LEVEL})
                 set("WHY_AT_${LEVEL_KEY}" "${IS_WHY}")
                 set("INSTEAD_AT_${LEVEL_KEY}" "${IS_INSTEAD}")

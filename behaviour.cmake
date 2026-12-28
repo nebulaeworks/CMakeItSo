@@ -15,7 +15,8 @@
 #       BECAUSE "the numbers in tests are small and fixed")
 #   behaviour_policy(GLOBAL CHECK bugprone-signed-bitwise OFF
 #       BECAUSE "C promotes every small unsigned number to int")
-#   behaviour_policy(GLOBAL LEAK WARN AT PUSH)
+#   behaviour_policy(GLOBAL LEAK WARN AT PUSH
+#       BECAUSE "looking for leaks takes too long for every commit")
 #
 # Include the policies before add_static_analysis(), which then runs the checks that
 # they ask for: those above OFF in some scope. Which rule each check belongs to is in
@@ -56,6 +57,8 @@ set(_BEHAVIOUR_RULES MEMORY_ERROR UNINITIALISED LEAK BAD_ARITHMETIC LOSSY_CONVER
 # These need a number, or two with a level each.
 set(_BEHAVIOUR_NUMBER_RULES MAX_STACK_BYTES MIN_COVERAGE)
 set(_BEHAVIOUR_GLOBAL_RULES SANITIZED_TESTS)
+# These take a test run, which only check-full has.
+set(_BEHAVIOUR_PUSH_RULES SANITIZED_TESTS MIN_COVERAGE)
 set(_BEHAVIOUR_PRESETS recommended)
 set(_BEHAVIOUR_PRESET_recommended
     MEMORY_ERROR=WARN UNINITIALISED=WARN LEAK=WARN BAD_ARITHMETIC=WARN
@@ -127,7 +130,8 @@ _behaviour_text(STYLE
 # What a policy has, besides its reason.
 set(_BEHAVIOUR_KEYS LEVEL LIMIT HARD_LEVEL HARD_LIMIT AT)
 # For _behaviour_finish(), which runs in the top directory.
-foreach(_BEHAVIOUR_NAME RULES NUMBER_RULES GLOBAL_RULES PRESETS PRESET_recommended KEYS)
+foreach(_BEHAVIOUR_NAME RULES NUMBER_RULES GLOBAL_RULES PUSH_RULES PRESETS PRESET_recommended
+        KEYS)
     set(_BEHAVIOUR_${_BEHAVIOUR_NAME} "${_BEHAVIOUR_${_BEHAVIOUR_NAME}}" CACHE INTERNAL "")
 endforeach()
 
@@ -256,7 +260,10 @@ endfunction()
 #            WARN  stops a commit, unless it is accepted with a reason
 #            INFO  is only counted
 #            OFF   isn't checked
-#   <step>   BUILD, COMMIT or PUSH: from when on it is checked
+#   <step>   BUILD, COMMIT or PUSH: from when on it is checked. check-quick, and so a
+#            commit, leaves out what is at PUSH. Without AT, the Clang analyzer's
+#            checks are at PUSH and all others at COMMIT. BUILD is only for what the
+#            compiler finds, and SANITIZED_TESTS and MIN_COVERAGE only take PUSH
 #
 # The findings that the policy holds for say why it matters with the text of BECAUSE, and
 # what to do with that of INSTEAD, where the policy has them.
@@ -268,7 +275,8 @@ endfunction()
 # of two patterns, the longer one. In the same scope, CHECK wins over the rule that the
 # check belongs to. A policy that is looser than what holds without it needs BECAUSE,
 # and where a wider one is FINAL, nothing narrower may be looser than what applies there.
-# That goes for a CHECK and the rule of the check as well.
+# That goes for a CHECK and the rule of the check as well. Looser is a lower level, a
+# weaker number, or a later step for some check, also one that comes from leaving AT out.
 function(behaviour_policy SCOPE)
     if(NOT PROJECT_IS_TOP_LEVEL)
         return()
@@ -330,6 +338,24 @@ function(behaviour_policy SCOPE)
     set(AT "${ARG_AT}")
     if(NOT "${AT}" STREQUAL "" AND NOT "${AT}" MATCHES "^(BUILD|COMMIT|PUSH)$")
         message(FATAL_ERROR "${CALL}: there is no step ${AT}. There are: BUILD, COMMIT and PUSH")
+    elseif(NOT "${AT}" STREQUAL "" AND NOT "${AT}" STREQUAL "PUSH"
+           AND "${RULE_NAME}" IN_LIST _BEHAVIOUR_PUSH_RULES)
+        message(FATAL_ERROR "${CALL}: ${RULE_NAME} can only be AT PUSH")
+    elseif("${AT}" STREQUAL "BUILD")
+        # The build only has the compiler's warnings, and not GCC's analyzer.
+        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+        if("${RULE_NAME}" STREQUAL "CHECK")
+            set(WARNINGS "${CHECK_NAME}")
+            set(PROBLEM "${CHECK_NAME} isn't a compiler warning")
+        else()
+            set(WARNINGS ${_BEHAVIOUR_CHECKS_${RULE_NAME}})
+            set(PROBLEM "no compiler warning belongs to ${RULE_NAME}")
+        endif()
+        list(FILTER WARNINGS INCLUDE REGEX "^-W")
+        list(FILTER WARNINGS EXCLUDE REGEX "^-Wanalyzer-")
+        if("${WARNINGS}" STREQUAL "")
+            message(FATAL_ERROR "${CALL}: AT BUILD is only for what the compiler finds, and ${PROBLEM}")
+        endif()
     endif()
     set(LEVEL "")
     # A list that only has OFF is false to if(), so compare the text.
@@ -398,9 +424,79 @@ function(_behaviour_is_looser OUT_VAR SUBJECT POLICY OTHER)
     set(${OUT_VAR} ${IS_LOOSER} PARENT_SCOPE)
 endfunction()
 
+# Sets OUT_VAR to the step from which CHECK runs at LEVEL, where AT is what the policy that
+# holds for it says, if anything. Only the compiler has its warnings in the build, where
+# those at FAIL are without AT too. The Clang analyzer is slow, so it is left for the push.
+function(_behaviour_find_step OUT_VAR AT CHECK LEVEL)
+    set(IS_COMPILER FALSE)
+    if("${CHECK}" MATCHES "^-W" AND NOT "${CHECK}" MATCHES "^-Wanalyzer-")
+        set(IS_COMPILER TRUE)
+    endif()
+    set(STEP "${AT}")
+    if("${STEP}" STREQUAL "")
+        set(STEP COMMIT)
+        if("${CHECK}" MATCHES "^clang-analyzer-")
+            set(STEP PUSH)
+        elseif(IS_COMPILER AND "${LEVEL}" STREQUAL "FAIL")
+            set(STEP BUILD)
+        endif()
+    elseif("${STEP}" STREQUAL "BUILD" AND NOT IS_COMPILER)
+        set(STEP COMMIT)
+    endif()
+    set(${OUT_VAR} ${STEP} PARENT_SCOPE)
+endfunction()
+
+# Sets OUT_VAR to whether POLICY has a check of SUBJECT, a rule or CHECK_<name>, wait for a
+# later step than OTHER does.
+function(_behaviour_is_later OUT_VAR SUBJECT POLICY OTHER)
+    set(${OUT_VAR} FALSE PARENT_SCOPE)
+    if("${SUBJECT}" MATCHES "^CHECK_(.+)$")
+        set(CHECKS "${CMAKE_MATCH_1}")
+    else()
+        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+        set(NAMES ${_BEHAVIOUR_CHECKS_${SUBJECT}})
+        list(TRANSFORM NAMES REPLACE "[|].*$" "")
+        # Its checks are of three kinds, which have steps of their own, so one of each
+        # will do.
+        set(ANALYZER ${NAMES})
+        list(FILTER ANALYZER INCLUDE REGEX "^clang-analyzer-")
+        set(COMPILER ${NAMES})
+        list(FILTER COMPILER INCLUDE REGEX "^-W")
+        list(FILTER COMPILER EXCLUDE REGEX "^-Wanalyzer-")
+        set(REST ${NAMES})
+        if(ANALYZER OR COMPILER)
+            list(REMOVE_ITEM REST ${ANALYZER} ${COMPILER})
+        endif()
+        set(CHECKS)
+        foreach(KIND ANALYZER COMPILER REST)
+            list(SUBLIST ${KIND} 0 1 FIRST)
+            list(APPEND CHECKS ${FIRST})
+        endforeach()
+    endif()
+
+    set(STEPS BUILD COMMIT PUSH)
+    foreach(NAME ${POLICY} ${OTHER})
+        set(${NAME}_STRICTEST "${${NAME}_LEVEL}")
+        if("${${NAME}_HARD_LEVEL}" STREQUAL "FAIL")
+            set(${NAME}_STRICTEST FAIL)
+        endif()
+    endforeach()
+    foreach(CHECK_NAME IN LISTS CHECKS)
+        foreach(NAME ${POLICY} ${OTHER})
+            _behaviour_find_step(STEP "${${NAME}_AT}" "${CHECK_NAME}" "${${NAME}_STRICTEST}")
+            list(FIND STEPS ${STEP} ${NAME}_STEP)
+        endforeach()
+        if(${POLICY}_STEP GREATER ${OTHER}_STEP)
+            set(${OUT_VAR} TRUE PARENT_SCOPE)
+            return()
+        endif()
+    endforeach()
+endfunction()
+
 # Sets OUT_VAR to the policy for SUBJECT in SCOPE that holds for NAMES, the groups,
 # subsystem or patterns that a place has there, or to nothing. Of several groups, that
-# is the strictest one, and of several patterns, the longest.
+# is the strictest one, which at the same levels is the one that checks sooner, and of
+# several patterns, the longest.
 function(_behaviour_find_policy OUT_VAR SCOPE SUBJECT NAMES)
     set(BEST "")
     if("${SCOPE}" STREQUAL "GLOBAL")
@@ -427,6 +523,18 @@ function(_behaviour_find_policy OUT_VAR SCOPE SUBJECT NAMES)
                 _behaviour_read_policy(NEW ${FOUND})
                 _behaviour_read_policy(OLD ${BEST})
                 _behaviour_is_looser(IS_LOOSER "${SUBJECT}" NEW OLD)
+                if(NOT IS_LOOSER)
+                    _behaviour_is_looser(IS_STRICTER "${SUBJECT}" OLD NEW)
+                    if(NOT IS_STRICTER)
+                        _behaviour_is_later(IS_LOOSER "${SUBJECT}" NEW OLD)
+                        # Each can be sooner for some checks. Then it is the one with AT,
+                        # which has them all at the commit.
+                        _behaviour_is_later(IS_STRICTER "${SUBJECT}" OLD NEW)
+                        if(IS_STRICTER AND NOT "${NEW_AT}" STREQUAL "")
+                            set(IS_LOOSER FALSE)
+                        endif()
+                    endif()
+                endif()
                 if(IS_LOOSER)
                     continue()
                 endif()
@@ -595,7 +703,8 @@ function(_behaviour_find_places OUT_VAR CHECK)
 endfunction()
 
 # Sets OUT_VAR to whether CHECK, as one of the rule RULE_NAME, is above OFF in any scope.
-# Without CHECK, whether the rule is.
+# Without CHECK, whether the rule is. With BEFORE_PUSH after them, only the scopes count
+# where it doesn't wait for the push.
 function(_behaviour_is_wanted OUT_VAR RULE_NAME CHECK)
     set(${OUT_VAR} FALSE PARENT_SCOPE)
     get_property(PLACES GLOBAL PROPERTY _BEHAVIOUR_PLACES)
@@ -616,21 +725,33 @@ function(_behaviour_is_wanted OUT_VAR RULE_NAME CHECK)
         elseif("${PLACE}" STREQUAL "GLOBAL|")
             _behaviour_get(LEVEL "PRESET_${RULE_NAME}")
         endif()
-        if(NOT "${LEVEL}" STREQUAL "" AND NOT "${LEVEL}" STREQUAL "OFF")
-            set(${OUT_VAR} TRUE PARENT_SCOPE)
-            return()
+        if("${LEVEL}" STREQUAL "" OR "${LEVEL}" STREQUAL "OFF")
+            continue()
         endif()
+        if("${ARGN}" STREQUAL "BEFORE_PUSH")
+            set(AT "")
+            if(NOT "${NUMBER}" STREQUAL "")
+                _behaviour_get(AT "POLICY_${NUMBER}_AT")
+            endif()
+            _behaviour_find_step(STEP "${AT}" "${CHECK}" "${LEVEL}")
+            if("${STEP}" STREQUAL "PUSH")
+                continue()
+            endif()
+        endif()
+        set(${OUT_VAR} TRUE PARENT_SCOPE)
+        return()
     endforeach()
 endfunction()
 
-# Sets OUT_VAR to whether the tool has to run CHECK.
+# Sets OUT_VAR to whether the tool has to run CHECK. BEFORE_PUSH after it is as for
+# _behaviour_is_wanted().
 function(_behaviour_is_run OUT_VAR CHECK)
     set(${OUT_VAR} FALSE PARENT_SCOPE)
     _behaviour_find_places(PLACES "${CHECK}")
     # No policy is for STYLE, so only a CHECK turns one of those on.
     list(REMOVE_ITEM PLACES ARCHITECTURE)
     foreach(PLACE IN LISTS PLACES)
-        _behaviour_is_wanted(IS_WANTED ${PLACE} "${CHECK}")
+        _behaviour_is_wanted(IS_WANTED ${PLACE} "${CHECK}" ${ARGN})
         if(IS_WANTED)
             set(${OUT_VAR} TRUE PARENT_SCOPE)
             return()
@@ -638,14 +759,15 @@ function(_behaviour_is_run OUT_VAR CHECK)
     endforeach()
 endfunction()
 
-# Sets OUT_VAR to whether Flawfinder has to run.
+# Sets OUT_VAR to whether Flawfinder has to run. BEFORE_PUSH after it is as for
+# _behaviour_is_wanted().
 function(_behaviour_wants_flawfinder OUT_VAR)
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
-    _behaviour_is_wanted(IS_WANTED UNSAFE_CALL "")
+    _behaviour_is_wanted(IS_WANTED UNSAFE_CALL "" ${ARGN})
     get_property(NAMES GLOBAL PROPERTY _BEHAVIOUR_CHECK_NAMES)
     foreach(NAME IN LISTS NAMES)
         if("${NAME}" MATCHES "^flawfinder-")
-            _behaviour_is_run(IS_RUN "${NAME}")
+            _behaviour_is_run(IS_RUN "${NAME}" ${ARGN})
             if(IS_RUN)
                 set(IS_WANTED TRUE)
             endif()
@@ -656,10 +778,13 @@ endfunction()
 
 # Finds what the tools have to run, for add_static_analysis(). Sets
 #   <PREFIX>_TIDY          the checks of clang-tidy to run
+#   <PREFIX>_TIDY_QUICK    those of them that don't wait for the push
 #   <PREFIX>_ANALYZER      whether GCC's analyzer is to run
 #   <PREFIX>_ANALYZER_OFF  the options that turn off those of its warnings that aren't
 #                          wanted
 #   <PREFIX>_CPPCHECK_OFF  the checks of Cppcheck that aren't wanted
+#   <PREFIX>_CPPCHECK_IN_QUICK
+#                          whether any of its checks doesn't wait for the push
 # and has what the report needs to know written to the file SETTINGS. GCC is the C compiler
 # if it is GCC, and else empty. Which checks there are, the tools say themselves.
 function(_behaviour_find_tool_checks PREFIX TIDY CPPCHECK GCC SETTINGS)
@@ -670,10 +795,15 @@ function(_behaviour_find_tool_checks PREFIX TIDY CPPCHECK GCC SETTINGS)
     string(REGEX MATCHALL "\n +[^ \n]+" NAMES "${OUTPUT}")
     list(TRANSFORM NAMES STRIP)
     set(TIDY_CHECKS)
+    set(TIDY_QUICK_CHECKS)
     foreach(NAME IN LISTS NAMES)
         _behaviour_is_run(IS_RUN "${NAME}")
         if(IS_RUN)
             list(APPEND TIDY_CHECKS "${NAME}")
+            _behaviour_is_run(IS_RUN "${NAME}" BEFORE_PUSH)
+            if(IS_RUN)
+                list(APPEND TIDY_QUICK_CHECKS "${NAME}")
+            endif()
         endif()
     endforeach()
 
@@ -705,10 +835,13 @@ function(_behaviour_find_tool_checks PREFIX TIDY CPPCHECK GCC SETTINGS)
     list(TRANSFORM NAMES REPLACE "^<error id=\"([^\"]+)\".*$" "\\1")
     list(REMOVE_DUPLICATES NAMES)
     set(CPPCHECK_OFF)
+    set(CPPCHECK_IN_QUICK FALSE)
     foreach(NAME IN LISTS NAMES)
         _behaviour_is_run(IS_RUN "cppcheck-${NAME}")
         if(NOT IS_RUN)
             list(APPEND CPPCHECK_OFF "${NAME}")
+        elseif(NOT CPPCHECK_IN_QUICK)
+            _behaviour_is_run(CPPCHECK_IN_QUICK "cppcheck-${NAME}" BEFORE_PUSH)
         endif()
     endforeach()
 
@@ -716,9 +849,11 @@ function(_behaviour_find_tool_checks PREFIX TIDY CPPCHECK GCC SETTINGS)
     _behaviour_set(SETTINGS_FILE "${SETTINGS}")
 
     set(${PREFIX}_TIDY "${TIDY_CHECKS}" PARENT_SCOPE)
+    set(${PREFIX}_TIDY_QUICK "${TIDY_QUICK_CHECKS}" PARENT_SCOPE)
     set(${PREFIX}_ANALYZER ${ANALYZER} PARENT_SCOPE)
     set(${PREFIX}_ANALYZER_OFF "${ANALYZER_OFF}" PARENT_SCOPE)
     set(${PREFIX}_CPPCHECK_OFF "${CPPCHECK_OFF}" PARENT_SCOPE)
+    set(${PREFIX}_CPPCHECK_IN_QUICK ${CPPCHECK_IN_QUICK} PARENT_SCOPE)
 endfunction()
 
 # ---- What the report needs ---------------------------------------------------
@@ -807,7 +942,7 @@ function(_behaviour_check_looser NUMBER SUBSYSTEM RULE_NAME CHECK)
     # What holds without it: the preset, and then whatever is wider, from the widest to
     # the narrowest, as _behaviour_find_level() reads it. Any of them can be FINAL.
     set(WIDE_LEVEL OFF)
-    foreach(KEY LIMIT HARD_LEVEL HARD_LIMIT)
+    foreach(KEY LIMIT HARD_LEVEL HARD_LIMIT AT)
         set(WIDE_${KEY} "")
     endforeach()
     if(NOT "${RULE_NAME}" STREQUAL "")
@@ -877,8 +1012,9 @@ function(_behaviour_check_looser NUMBER SUBSYSTEM RULE_NAME CHECK)
                 set(WIDE_LEVEL "${THERE_LEVEL}")
                 set(WIDE_HARD_LEVEL "")
                 set(WIDE_HARD_LIMIT "")
+                set(WIDE_AT "${THERE_AT}")
             else()
-                foreach(KEY LEVEL LIMIT HARD_LEVEL HARD_LIMIT)
+                foreach(KEY IN LISTS _BEHAVIOUR_KEYS)
                     set(WIDE_${KEY} "${THERE_${KEY}}")
                 endforeach()
             endif()
@@ -895,6 +1031,16 @@ function(_behaviour_check_looser NUMBER SUBSYSTEM RULE_NAME CHECK)
         set(NEW_HARD_LIMIT "")
     endif()
     _behaviour_is_looser(IS_LOOSER "${RULE_NAME}" NEW WIDE)
+    # A later step is looser too, unless there is nothing to wait for.
+    set(HOW "")
+    if(NOT IS_LOOSER AND NOT "${WIDE_LEVEL}" STREQUAL "OFF")
+        set(WHAT "${RULE_NAME}")
+        if(NOT "${CHECK}" STREQUAL "")
+            set(WHAT "CHECK_${CHECK}")
+        endif()
+        _behaviour_is_later(IS_LOOSER "${WHAT}" NEW WIDE)
+        set(HOW " (some checks would wait longer)")
+    endif()
     if(NOT IS_LOOSER)
         return()
     endif()
@@ -903,9 +1049,9 @@ function(_behaviour_check_looser NUMBER SUBSYSTEM RULE_NAME CHECK)
         if(NOT "${SUBSYSTEM}" STREQUAL "")
             set(THERE "to ${SUBSYSTEM}")
         endif()
-        message(FATAL_ERROR "${CALL} is looser than what applies ${THERE}, which is FINAL with ${FINAL_CALL}")
+        message(FATAL_ERROR "${CALL} is looser than what applies ${THERE}${HOW}, which is FINAL with ${FINAL_CALL}")
     elseif("${BECAUSE}" STREQUAL "")
-        message(FATAL_ERROR "${CALL} is looser than ${OTHER_CALL}, so it needs BECAUSE")
+        message(FATAL_ERROR "${CALL} is looser than ${OTHER_CALL}${HOW}, so it needs BECAUSE")
     endif()
 endfunction()
 

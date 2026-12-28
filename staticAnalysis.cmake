@@ -83,7 +83,8 @@ endfunction()
 #   check-quick  for use between edits: formatting, the compiler's warnings
 #                for C (with -fanalyzer if it is GCC), clang-tidy without the
 #                Clang static analyzer, Cppcheck, Flawfinder, and source files
-#                that depend on each other in a loop
+#                that depend on each other in a loop. With behaviour policies,
+#                their steps say what waits for check-full
 #   check-full   the same with the Clang static analyzer added, on
 #                FULL_SOURCE_DIRS as well, then a sanitized build and its tests
 #   metrics      the most complex and longest functions, those with the most
@@ -114,7 +115,9 @@ endfunction()
 #
 # With behaviour policies (see behaviour.cmake), the policies choose the checks of
 # clang-tidy, GCC's analyzer, Cppcheck and Flawfinder, and clang-tidy's file only
-# gives them their options. A warning of a check that is off is left out.
+# gives them their options. A warning of a check that is off is left out, and
+# check-quick also leaves out one that waits for the push. A tool that has nothing
+# else to say isn't run by check-quick.
 #
 # Exceptions go in CONFIG_DIR rather than in comments in the code. Both files
 # are optional:
@@ -236,6 +239,8 @@ function(add_static_analysis)
     set(COMPILER_ARGS)
     set(CPPCHECK_SUPPRESSIONS)
     set(REPORT_ARGS)
+    set(QUICK_LEFT_OUT)
+    set(REPORT_ONLY_QUICK)
     if(HAS_POLICIES)
         set(GCC "")
         if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
@@ -245,11 +250,22 @@ function(add_static_analysis)
         _behaviour_find_tool_checks(WANTED "${CLANG_TIDY_EXECUTABLE}" "${CPPCHECK_EXECUTABLE}"
             "${GCC}" "${REPORT_SETTINGS}")
         set(REPORT_ARGS -DBEHAVIOUR=${REPORT_SETTINGS})
+        set(REPORT_ONLY_QUICK -DIS_QUICK=ON)
 
-        # The Clang analyzer is slow, so only check-full runs it.
+        # What waits for the push is left out of check-quick. The tools whose results
+        # both checks share are only left out if none of them is wanted before.
+        if(NOT WANTED_CPPCHECK_IN_QUICK)
+            list(APPEND QUICK_LEFT_OUT "${RESULTS_DIR}/cppcheck.txt")
+        endif()
+        if(ANALYSIS_FLAWFINDER_DIRS)
+            _behaviour_wants_flawfinder(IS_WANTED BEFORE_PUSH)
+            if(NOT IS_WANTED)
+                list(APPEND QUICK_LEFT_OUT "${RESULTS_DIR}/flawfinder.txt")
+            endif()
+        endif()
+
         set(TIDY_FULL_LIST ${WANTED_TIDY})
-        set(TIDY_QUICK_LIST ${WANTED_TIDY})
-        list(FILTER TIDY_QUICK_LIST EXCLUDE REGEX "^clang-analyzer-")
+        set(TIDY_QUICK_LIST ${WANTED_TIDY_QUICK})
         foreach(KIND QUICK FULL)
             if("${TIDY_${KIND}_LIST}" STREQUAL "")
                 # clang-tidy refuses to run without a check of its own.
@@ -379,6 +395,11 @@ function(add_static_analysis)
     # The compiler check leaves an object file next to each C result.
     list(JOIN CHECKED_FILES "\n" CHECKED_LINES)
     file(WRITE "${RESULTS_DIR}/checked-files.txt" "${CHECKED_LINES}\n")
+    # It only needs the objects, and mustn't have quick run what it leaves out.
+    set(COMPILED_RESULTS ${SHARED_RESULTS})
+    if(QUICK_LEFT_OUT)
+        list(REMOVE_ITEM COMPILED_RESULTS ${QUICK_LEFT_OUT})
+    endif()
     add_custom_command(OUTPUT "${RESULTS_DIR}/dependencies.txt"
         BYPRODUCTS "${RESULTS_DIR}/dependencies.txt.table"
         COMMAND ${CMAKE_COMMAND}
@@ -389,7 +410,7 @@ function(add_static_analysis)
                 -DOBJECTS_DIR=${RESULTS_DIR}/compiler
                 -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
                 -P ${_ANALYSIS_RUNNER}
-        DEPENDS ${CHECKED_FILES} ${SHARED_RESULTS} "${_ANALYSIS_RUNNER}"
+        DEPENDS ${CHECKED_FILES} ${COMPILED_RESULTS} "${_ANALYSIS_RUNNER}"
         COMMENT "Checking ${ANALYSIS_SOURCE_DIRS} (dependencies)"
         VERBATIM)
     list(APPEND SHARED_RESULTS "${RESULTS_DIR}/dependencies.txt")
@@ -412,6 +433,13 @@ function(add_static_analysis)
     foreach(KIND quick full)
         string(TOUPPER ${KIND} KIND_UPPER)
         set(RESULTS ${SHARED_RESULTS} ${${KIND_UPPER}_RESULTS})
+        set(ONLY_HERE)
+        if("${KIND}" STREQUAL "quick")
+            set(ONLY_HERE ${REPORT_ONLY_QUICK})
+            if(QUICK_LEFT_OUT)
+                list(REMOVE_ITEM RESULTS ${QUICK_LEFT_OUT})
+            endif()
+        endif()
         list(JOIN RESULTS "\n" RESULT_LINES)
         file(WRITE "${RESULTS_DIR}/${KIND}-results.txt" "${RESULT_LINES}\n")
         set(REPORT_${KIND_UPPER}
@@ -424,6 +452,7 @@ function(add_static_analysis)
                     -DBUILD_DIR=${PROJECT_BINARY_DIR}
                     ${METRICS_ARGS}
                     ${REPORT_ARGS}
+                    ${ONLY_HERE}
                     -P ${_ANALYSIS_RUNNER})
         set(${KIND_UPPER}_RESULTS ${RESULTS} ${METRICS_RESULTS})
     endforeach()
