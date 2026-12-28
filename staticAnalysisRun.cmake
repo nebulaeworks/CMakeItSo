@@ -646,6 +646,7 @@ macro(find_unused_reviews)
         if(NOT REVIEWED_${INDEX}_USED)
             set(ENTRY_FINDING "${REVIEWED_NAME}:${REVIEWED_${INDEX}_LINE}: warning: this entry no longer matches anything; remove or update it [reviewed]\n")
             string(APPEND FINDINGS "${ENTRY_FINDING}")
+            string(APPEND REPORT_FINDINGS "${ENTRY_FINDING}")
             string(REPLACE " warning: " " " ENTRY_FINDING "${ENTRY_FINDING}")
             string(APPEND WARNINGS "${ENTRY_FINDING}")
             math(EXPR COUNT "${COUNT} + 1")
@@ -656,10 +657,11 @@ endmacro()
 
 # With behaviour policies, what a finding is worth depends on its rule and on the place
 # that it is about. Sets FOUND_LEVEL to FAIL, WARN, INFO or OFF, FOUND_LABEL to what the
-# finding goes by, which is its rule, and TAGS to the names of its checks, as CHECK takes
-# them. The tool is TOOL_OF_FILE if that is Cppcheck. FOUND_LEVEL stays empty for what the
-# policies have no say in: what stops the code from being checked, formatting and loops of
-# files.
+# finding goes by, which is its rule, FOUND_RULE to that rule, or to nothing for a style
+# check, FOUND_WHY and FOUND_INSTEAD to what the policy says, and TAGS to the names of its
+# checks, as CHECK takes them. The tool is TOOL_OF_FILE if that is Cppcheck. FOUND_LEVEL
+# stays empty for what the policies have no say in: what stops the code from being checked,
+# formatting and loops of files.
 macro(find_level)
     set(WRITTEN_TAGS)
     if(MESSAGE MATCHES "\\[([^][]+)\\]$")
@@ -695,6 +697,8 @@ macro(find_level)
             if(NOT DEFINED "LEVEL_AT_${LEVEL_KEY}")
                 _behaviour_find_level(IS "${TAG_RULE}" "${CHECK_ID}" "${PLACE_FILE}")
                 set("LEVEL_AT_${LEVEL_KEY}" ${IS_LEVEL})
+                set("WHY_AT_${LEVEL_KEY}" "${IS_WHY}")
+                set("INSTEAD_AT_${LEVEL_KEY}" "${IS_INSTEAD}")
             endif()
             # The strictest of them holds.
             list(FIND LEVELS "${LEVEL_AT_${LEVEL_KEY}}" RANK)
@@ -702,6 +706,9 @@ macro(find_level)
                 set(FOUND_RANK ${RANK})
                 set(FOUND_LEVEL "${LEVEL_AT_${LEVEL_KEY}}")
                 set(FOUND_LABEL "${CHECK_ID}")
+                set(FOUND_RULE "${TAG_RULE}")
+                set(FOUND_WHY "${WHY_AT_${LEVEL_KEY}}")
+                set(FOUND_INSTEAD "${INSTEAD_AT_${LEVEL_KEY}}")
                 if(NOT "${TAG_RULE}" STREQUAL "")
                     string(TOLOWER "${TAG_RULE}" FOUND_LABEL)
                     string(REPLACE "_" "-" FOUND_LABEL "${FOUND_LABEL}")
@@ -712,8 +719,9 @@ macro(find_level)
     endif()
 endmacro()
 
-# Gives a finding that has a level the severity, the message and the first line that go
-# with it: the names of its checks after the text, and then its rule.
+# Writes into the first line of a finding with a level that is reviewed or left out, and
+# so isn't merged with any other, the severity of its level, the names of its checks and
+# its rule.
 macro(apply_level)
     set(SEVERITY note)
     if("${FOUND_LEVEL}" STREQUAL "FAIL")
@@ -727,8 +735,6 @@ macro(apply_level)
     else()
         set(SUFFIX " (${SUFFIX}) [${FOUND_LABEL}]")
     endif()
-    string(REGEX REPLACE " *\\[[^][]*\\]$" "" MESSAGE "${MESSAGE}")
-    string(APPEND MESSAGE "${SUFFIX}")
     if(START MATCHES "${FINDING_START}")
         set(NEW_START "${CMAKE_MATCH_1}:${CMAKE_MATCH_2}${CMAKE_MATCH_3}: ${SEVERITY}: ")
         string(REGEX REPLACE " *\\[[^][]*\\]$" "" START_TEXT "${CMAKE_MATCH_5}")
@@ -737,10 +743,107 @@ macro(apply_level)
     endif()
 endmacro()
 
+# With behaviour policies, the findings of a rule on one line are one, whatever the tools
+# say. Adds FINDING, which has a level, to those of its line in MERGED. They are written
+# once all the results have been read, as another tool may say the same. The text is that
+# of the first tool in this order: the compiler, clang-tidy, the Clang analyzer, Cppcheck
+# and Flawfinder. The level is the highest, and BECAUSE and INSTEAD are those that go
+# with it.
+macro(collect_finding)
+    string(SHA1 ID "${FOUND_LABEL}|${PLACE}")
+    if(NOT ID IN_LIST MERGED)
+        list(APPEND MERGED ${ID})
+        set(MERGED_${ID}_LABEL "${FOUND_LABEL}")
+        set(MERGED_${ID}_RULE "${FOUND_RULE}")
+        set(MERGED_${ID}_PLACE "${PLACE}")
+        set(MERGED_${ID}_RANK -1)
+        set(MERGED_${ID}_ORDER 6)
+        set(MERGED_${ID}_TAGS)
+        set(MERGED_${ID}_SAID "")
+    endif()
+    list(APPEND MERGED_${ID}_TAGS ${TAGS})
+    string(APPEND MERGED_${ID}_SAID "${FINDING}")
+
+    set(ORDER 2)
+    if("${TAGS}" MATCHES "(^|;)-W")
+        set(ORDER 1)
+    elseif("${TOOL_OF_FILE}" STREQUAL "cppcheck")
+        set(ORDER 4)
+    elseif("${TAGS}" MATCHES "(^|;)flawfinder-")
+        set(ORDER 5)
+    elseif("${TAGS}" MATCHES "(^|;)clang-analyzer-")
+        set(ORDER 3)
+    endif()
+    if(ORDER LESS MERGED_${ID}_ORDER)
+        set(MERGED_${ID}_ORDER ${ORDER})
+        string(REGEX REPLACE " *\\[[^][]*\\]$" "" SAYS "${MESSAGE}")
+        string(REGEX REPLACE " *\\[CWE-[0-9]+\\]" "" MERGED_${ID}_TEXT "${SAYS}")
+    endif()
+
+    set(LEVELS OFF INFO WARN FAIL)
+    list(FIND LEVELS "${FOUND_LEVEL}" RANK)
+    if(RANK GREATER MERGED_${ID}_RANK)
+        set(MERGED_${ID}_RANK ${RANK})
+        set(MERGED_${ID}_LEVEL "${FOUND_LEVEL}")
+        set(MERGED_${ID}_WHY "${FOUND_WHY}")
+        set(MERGED_${ID}_INSTEAD "${FOUND_INSTEAD}")
+    elseif(RANK EQUAL MERGED_${ID}_RANK)
+        foreach(KEY_NAME WHY INSTEAD)
+            if("${MERGED_${ID}_${KEY_NAME}}" STREQUAL "")
+                set(MERGED_${ID}_${KEY_NAME} "${FOUND_${KEY_NAME}}")
+            endif()
+        endforeach()
+    endif()
+endmacro()
+
+# Writes one finding for each line in MERGED, in the form of _arch_format(). The report
+# file, in REPORT_FINDINGS or NOTES, also has all that the tools said below it.
+macro(write_collected)
+    foreach(ID IN LISTS MERGED)
+        list(REMOVE_DUPLICATES MERGED_${ID}_TAGS)
+        list(SORT MERGED_${ID}_TAGS)
+        list(JOIN MERGED_${ID}_TAGS ", " SEEN_BY)
+        set(RULE_NAME "${MERGED_${ID}_RULE}")
+        if("${RULE_NAME}" STREQUAL "")
+            set(RULE_NAME STYLE)
+        endif()
+        foreach(KEY_NAME WHY INSTEAD)
+            if("${MERGED_${ID}_${KEY_NAME}}" STREQUAL "")
+                set(MERGED_${ID}_${KEY_NAME} "${_BEHAVIOUR_${KEY_NAME}_${RULE_NAME}}")
+            endif()
+            # Each line of a finding but the first is indented.
+            string(REPLACE "\n" " " MERGED_${ID}_${KEY_NAME} "${MERGED_${ID}_${KEY_NAME}}")
+        endforeach()
+        # The label goes in afterwards, as the name of a check keeps its capitals.
+        _arch_format(BLOCK "${MERGED_${ID}_LEVEL}" "${MERGED_${ID}_PLACE}"
+            "${MERGED_${ID}_TEXT}" "@" "${MERGED_${ID}_WHY}" "${MERGED_${ID}_INSTEAD}" "")
+        string(REPLACE " [@]\n" " [${MERGED_${ID}_LABEL}]\n    Seen by: ${SEEN_BY}\n"
+               BLOCK "${BLOCK}")
+
+        string(REGEX REPLACE "\n+$" "" SAID "${MERGED_${ID}_SAID}")
+        string(REPLACE "\n" "\n      " SAID "${SAID}")
+        set(FULL "${BLOCK}    What the tools said:\n      ${SAID}\n")
+
+        if("${MERGED_${ID}_LEVEL}" STREQUAL "INFO")
+            math(EXPR NOTE_COUNT "${NOTE_COUNT} + 1")
+            string(APPEND NOTES "${FULL}")
+        else()
+            math(EXPR COUNT "${COUNT} + 1")
+            string(APPEND FINDINGS "${BLOCK}")
+            string(APPEND REPORT_FINDINGS "${FULL}")
+            if("${MERGED_${ID}_LEVEL}" STREQUAL "FAIL")
+                string(APPEND ERRORS "${BLOCK}")
+            else()
+                string(APPEND WARNINGS "${BLOCK}")
+            endif()
+        endif()
+    endforeach()
+endmacro()
+
 # Adds FINDING to the report, and in short to ERRORS or WARNINGS, unless it
-# has been seen before, is off or has been reviewed. A note is only counted, and kept in
-# NOTES for the report. KEY is the finding without how its file came to be included, which
-# is all that differs when a header's finding is repeated.
+# has been seen before, is off or has been reviewed. With behaviour policies, one that has
+# a level is collected instead. KEY is the finding without how its file came to be
+# included, which is all that differs when a header's finding is repeated.
 #
 # A warning about a dependency's code is left out only if it doesn't mention
 # the project's code. A bad argument to memcpy(), for one, is reported in the
@@ -784,9 +887,14 @@ macro(finish_finding)
         if(NOT LEAVE_OUT AND NOT "${FOUND_LEVEL}" STREQUAL "OFF")
             find_reviewed()
         endif()
-        # After the review, which goes by the names as the tool has them.
+        # What isn't merged has its level written into it. That is after the review,
+        # which goes by the names as the tool has them.
+        set(HAS_LEVEL FALSE)
         if("${FOUND_LEVEL}" MATCHES "^(FAIL|WARN|INFO)$")
-            apply_level()
+            set(HAS_LEVEL TRUE)
+            if(LEAVE_OUT OR IS_REVIEWED)
+                apply_level()
+            endif()
         endif()
 
         if("${FOUND_LEVEL}" STREQUAL "OFF")
@@ -796,19 +904,18 @@ macro(finish_finding)
             string(APPEND LEFT_OUT "${FINDING}\n")
         elseif(IS_REVIEWED)
             string(APPEND REVIEWED_FINDINGS "${FINDING}\n")
-        elseif("${FOUND_LEVEL}" STREQUAL "INFO")
-            math(EXPR NOTE_COUNT "${NOTE_COUNT} + 1")
-            string(APPEND NOTES "${FINDING}\n")
+        elseif(HAS_LEVEL)
+            collect_finding()
         else()
             math(EXPR COUNT "${COUNT} + 1")
             string(APPEND FINDINGS "${FINDING}\n")
             # What is too large about a function is in the notes.
             if(MESSAGE MATCHES "\\[readability-function-size\\]$")
-                string(REGEX MATCHALL "note: [0-9]+ [^\n]*\\(threshold [^\n]*\\)" NOTES "${FINDING}")
-                list(TRANSFORM NOTES REPLACE "^note: " "")
-                list(JOIN NOTES ", " NOTES)
+                string(REGEX MATCHALL "note: [0-9]+ [^\n]*\\(threshold [^\n]*\\)" SIZES "${FINDING}")
+                list(TRANSFORM SIZES REPLACE "^note: " "")
+                list(JOIN SIZES ", " SIZES)
                 string(REPLACE "exceeds recommended size/complexity thresholds"
-                       "is too large: ${NOTES}" MESSAGE "${MESSAGE}")
+                       "is too large: ${SIZES}" MESSAGE "${MESSAGE}")
             endif()
             # Nothing else says why a tool failed, so that is kept in full.
             if(MESSAGE MATCHES "\\[tool-failed\\]$")
@@ -831,7 +938,8 @@ endmacro()
 
 # Prints every finding once, then the highest of each metric, and fails if
 # there are any findings. The same goes to <REPORT>-report.txt, with what was
-# left out or reviewed, and the notes, of which only the number is printed.
+# left out or reviewed, and the notes, of which only the number is printed. With
+# behaviour policies, it also has what the tools said for each finding.
 #
 # <REPORT>-summary.txt is for the check script: the number of findings, with
 # /<number of notes> if there are any, the number of warnings left out, and where
@@ -853,6 +961,8 @@ function(report)
     set(REVIEWED_FINDINGS "")
     set(NOTE_COUNT 0)
     set(NOTES "")
+    set(MERGED)
+    set(REPORT_FINDINGS "")
     read_reviewed()
     foreach(RESULT_FILE IN LISTS RESULT_FILES)
         file(READ "${RESULT_FILE}" TEXT)
@@ -891,6 +1001,9 @@ function(report)
         string(APPEND KEY "${PENDING_KEY}")
         finish_finding()
     endforeach()
+    # What isn't merged is the same in the report file as on the screen.
+    set(REPORT_FINDINGS "${FINDINGS}")
+    write_collected()
     # Only a full check can tell, as the others leave some checks out.
     if(FIND_UNUSED_REVIEWS)
         find_unused_reviews()
@@ -907,7 +1020,7 @@ function(report)
         endif()
     endif()
     file(WRITE "${REPORT}-summary.txt" "${COUNTS} ${LEFT_OUT_COUNT} ${REVIEWED_NAME}\n${ERRORS}${WARNINGS}")
-    set(REPORT_TEXT "${FINDINGS}${HIGHEST}\n")
+    set(REPORT_TEXT "${REPORT_FINDINGS}${HIGHEST}\n")
     if(NOTES)
         string(APPEND REPORT_TEXT "\nNotes, as the behaviour policies have these at INFO:\n\n${NOTES}")
     endif()
@@ -930,6 +1043,9 @@ function(report)
         message(NOTICE "Left out ${LEFT_OUT_COUNT} warnings about dependencies' code: ${REPORT}-report.txt")
     endif()
     if(COUNT GREATER 0)
+        if(MERGED)
+            message(NOTICE "What the tools said is in ${REPORT}-report.txt")
+        endif()
         message(NOTICE "Fix findings in the code. If one is wrong, add it to ${REVIEWED_NAME} with the reason:\n  <path> | <check> | <the line of code>")
         message(FATAL_ERROR "Findings: ${COUNT}")
     endif()

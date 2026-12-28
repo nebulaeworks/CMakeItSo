@@ -747,8 +747,14 @@ std::size_t length(std::string text) { return text.size(); }
 EOF
 }
 
-# The rules of the preset, each with the checks that report its defect. A finding has
-# their names before the bracket that closes, and then its rule.
+# The names that a finding is seen by are on one line, so each is printed on its own.
+print_seen='print_seen() {
+    sed -n "s/^    Seen by: //p" build/static-analysis/quick-summary.txt |
+        tr "," "\n" | sed "s/^ */seen by </; s/\$/>/"
+}'
+seen="$print_seen"' && afterwards() { print_seen; }'
+
+# The rules of the preset, each with the checks that report its defect.
 defect_checks=(
     "MEMORY_ERROR|-Wanalyzer-use-after-free -Wuse-after-free cppcheck-deallocret"
     "UNINITIALISED|-Wuninitialized -Wanalyzer-use-of-uninitialized-value cppcheck-uninitvar"
@@ -769,18 +775,20 @@ label() {
 }
 all_found=()
 for entry in "${defect_checks[@]}"; do
-    for name in ${entry#*|}; do all_found+=("$name)"); done
+    for name in ${entry#*|}; do all_found+=("seen by <$name>"); done
     all_found+=("$(label "${entry%%|*}")")
 done
-chosen "a defect of each rule" findings "$preset" add_defects "${all_found[@]}" "![clang-format]"
+chosen "a defect of each rule" findings "$preset" "add_defects && $seen" "${all_found[@]}" \
+    "![clang-format]"
 for entry in "${defect_checks[@]}"; do
     rule=${entry%%|*}
     gone=("!$(label "$rule")")
-    for name in ${entry#*|}; do gone+=("!$name)"); done
+    for name in ${entry#*|}; do gone+=("!seen by <$name>"); done
     other=$(label LOSSY_CONVERSION)
     [[ $rule != LOSSY_CONVERSION ]] || other=$(label SUSPICIOUS_CODE)
     chosen "$rule off" findings \
-        "$preset 'behaviour_policy(GLOBAL $rule OFF BECAUSE \"t\")'" add_defects "$other" "${gone[@]}"
+        "$preset 'behaviour_policy(GLOBAL $rule OFF BECAUSE \"t\")'" "add_defects && $seen" \
+        "$other" "${gone[@]}"
 done
 
 chosen "what is on is run" pass "$preset" "$show_commands" \
@@ -798,8 +806,8 @@ chosen "nothing on, and code that doesn't compile" findings \
     "'behaviour_policy(GLOBAL SANITIZED_TESTS FAIL)'" "$broken" \
     "src/scale.c:5: error: 'valeu' undeclared"
 chosen "a rule that is only on for some files" findings "'behaviour_policy(PATHS src/* LEAK WARN)'" \
-    add_defects "cppcheck-memleak)" "-Wanalyzer-malloc-leak)" "!deallocret)" \
-    "!bugprone-macro-parentheses"
+    "add_defects && $seen" "seen by <cppcheck-memleak>" "seen by <-Wanalyzer-malloc-leak>" \
+    "!deallocret" "!bugprone-macro-parentheses"
 chosen "files that form a loop" findings "$preset" "$loop_in_c" "[dependency-loop]"
 
 copies='last src/scale.c "
@@ -811,10 +819,10 @@ void copy(char *to, const char *from) { strcpy(to, from); }" &&
 chosen "no unsafe calls, no Flawfinder" pass "$preset" "$copies && $show_commands" \
     "No findings" "!CHECK=flawfinder"
 chosen "unsafe calls" findings "$preset 'behaviour_policy(GLOBAL UNSAFE_CALL WARN)'" "$copies" \
-    "(flawfinder-strcpy) [unsafe-call]"
+    "[unsafe-call] Seen by: flawfinder-strcpy"
 chosen "one check of Flawfinder" findings \
     "$preset 'behaviour_policy(GLOBAL CHECK flawfinder-strcpy WARN)'" "$copies" \
-    "(flawfinder-strcpy) [unsafe-call]"
+    "[unsafe-call] Seen by: flawfinder-strcpy"
 
 chosen "a check that is off" pass \
     "$preset 'behaviour_policy(GLOBAL CHECK bugprone-macro-parentheses OFF BECAUSE \"t\")'" \
@@ -839,8 +847,8 @@ chosen "style that is asked for" findings \
     "[readability-magic-numbers]" "[cppcheck-variableScope]"
 chosen "a warning of the compiler that is off" findings \
     "$preset 'behaviour_policy(GLOBAL CHECK clang-diagnostic-unused-variable OFF BECAUSE \"t\")'" \
-    "$unused_in_c" "(cppcheck-unreadVariable)" "!-Wunused-variable" \
-    "!clang-diagnostic-unused-variable]"
+    "$unused_in_c && $seen" "seen by <cppcheck-unreadVariable>" "!-Wunused-variable" \
+    "!seen by <clang-diagnostic-unused-variable>"
 
 # The files that the checks depend on are only written when what a tool runs changes,
 # and then the check sees what it did not before, also with Makefiles.
@@ -858,11 +866,13 @@ afterwards() {
     policies "behaviour_preset(recommended)"
     run_check
     written "for a level"
+    print_seen
 }'
 chosen "a change of policy" findings \
-    "$preset 'behaviour_policy(GLOBAL LEAK OFF BECAUSE \"t\")'" "add_defects && $recheck" \
+    "$preset 'behaviour_policy(GLOBAL LEAK OFF BECAUSE \"t\")'" \
+    "add_defects && $print_seen && $recheck" \
     "!for a reason:" "for a level: cppcheck.txt" "for a level: compiler.txt" \
-    "cppcheck-memleak)" "-Wanalyzer-malloc-leak)"
+    "seen by <cppcheck-memleak>" "seen by <-Wanalyzer-malloc-leak>"
 
 check "checks: conf/clang-tidy still chooses them" configure "" \
     "add_policies && policies $preset && run_check() { :; }" \
@@ -883,12 +893,12 @@ macros="$macro"' && replace include/kit/scale.h "#ifdef" "#define HALVED(x) x / 
 
 #ifdef"'
 unenclosed="macro replacement list should be enclosed in parentheses"
-named="(bugprone-macro-parentheses) [suspicious-code]"
+named="[suspicious-code] Seen by: bugprone-macro-parentheses"
 notes="'behaviour_policy(GLOBAL SUSPICIOUS_CODE INFO)'"
 show_report='afterwards() { cat build/static-analysis/quick-report.txt; }'
 
 level "a warning" findings "$preset" "$macro" \
-    "src/scale.c:8: $unenclosed $named" "1 finding." "!error:" "!note"
+    "src/scale.c:8: warning: $unenclosed $named" "1 finding." "!error:" "!note"
 level "an error in one directory and a note in another" findings \
     "$notes 'behaviour_policy(PATHS src/* SUSPICIOUS_CODE FAIL)'" "$macros" \
     "src/scale.c:8: error: $unenclosed $named" "1 finding." \
@@ -898,7 +908,8 @@ level "a header has the level of its own place" findings \
     "include/kit/scale.h:3: error: $unenclosed $named" "1 finding." "1 note" "!src/scale.c:8"
 level "off at a place" findings \
     "$preset 'behaviour_policy(PATHS include/* SUSPICIOUS_CODE OFF BECAUSE \"h\")'" \
-    "$macros && $show_report" "src/scale.c:8: $unenclosed" "1 finding." "!include/kit/scale.h" \
+    "$macros && $show_report" "src/scale.c:8: warning: $unenclosed" "1 finding." \
+    "!include/kit/scale.h" \
     "!note"
 level "only notes" pass "$notes" "$macros && $show_report" \
     "No findings" "2 notes, listed in build/static-analysis/quick-report.txt" \
@@ -917,10 +928,10 @@ in_subsystems="$subsystems"' && replace CMakeLists.txt "SOURCE_DIRS include src"
 #define DOUBLED(x) x * 2"'
 level "a group" findings "$notes 'behaviour_policy(GROUP portable SUSPICIOUS_CODE FAIL)'" \
     "$in_subsystems && $show_report" "wire/src/wire.c:4: error: $unenclosed" \
-    "audio/src/audio.c:4:22: note:" "1 finding." "1 note"
+    "audio/src/audio.c:4: note:" "1 finding." "1 note"
 level "a subsystem" findings "$notes 'behaviour_policy(SUBSYSTEM audio SUSPICIOUS_CODE FAIL)'" \
     "$in_subsystems && $show_report" "audio/src/audio.c:4: error: $unenclosed" \
-    "wire/src/wire.c:4:22: note:" "1 finding." "1 note"
+    "wire/src/wire.c:4: note:" "1 finding." "1 note"
 
 everything_off="'behaviour_policy(GLOBAL LEAK OFF)'"
 level "what doesn't compile is an error, with everything off" findings "$everything_off" \
@@ -941,7 +952,7 @@ level "the strictest of the names of a finding" findings \
 int narrow(double value);
 int narrow(double value) { return value; }"' \
     "error: narrowing conversion from 'double' to 'int'" \
-    "(bugprone-narrowing-conversions, cppcoreguidelines-narrowing-conversions) [lossy-conversion]"
+    "[lossy-conversion] Seen by: bugprone-narrowing-conversions, cppcoreguidelines-narrowing-conversions"
 twice_set='last src/scale.c "
 int lost(void);
 int lost(void) {
@@ -951,7 +962,7 @@ int lost(void) {
     return value;
 }"'
 level "a name of Cppcheck has its prefix" findings "$preset" "$twice_set" \
-    "(cppcheck-redundantAssignment) ["
+    "Seen by: cppcheck-redundantAssignment Why:"
 for name in cppcheck-redundantAssignment redundantAssignment; do
     level "a finding reviewed as $name" pass "$preset" \
         "$twice_set && review 'src/scale.c | $name | value = 2;'" "No findings"
@@ -960,11 +971,12 @@ level "a style check goes by its name" findings \
     "$preset 'behaviour_policy(GLOBAL CHECK readability-magic-numbers WARN)'" \
     'last src/scale.c "
 int seven(void);
-int seven(void) { return 777; }"' "[readability-magic-numbers]" "!(readability-magic-numbers)"
+int seven(void) { return 777; }"' "[readability-magic-numbers] Seen by: readability-magic-numbers" \
+    "Why: the behaviour policies ask for this check"
 
 as_errors="$macro"' && echo "WarningsAsErrors: \"*\"" >> conf/clang-tidy'
 level "warnings that clang-tidy calls errors" findings "$preset" "$as_errors" \
-    "src/scale.c:8: $unenclosed $named" "!error:"
+    "src/scale.c:8: warning: $unenclosed $named" "!error:"
 level "a note that clang-tidy calls an error" pass "$notes" "$as_errors" "No findings" "1 note"
 # The build doesn't run GCC's analyzer, so -Werror doesn't keep this from compiling.
 level "a note of GCC's analyzer with -Werror" pass "'behaviour_policy(GLOBAL LEAK INFO)'" \
@@ -976,7 +988,7 @@ int kept(void);
 int kept(void) {
     const int *value = calloc(1, sizeof *value);
     return value ? *value : 0;
-}" && '"$show_report" "No findings" "(-Wanalyzer-malloc-leak) [leak]" "!error:"
+}" && '"$show_report" "No findings" "[leak] Seen by: -Wanalyzer-malloc-leak"
 
 # Commits with the hooks in place. A commit that goes through is printed.
 commit='run_check() {
@@ -990,5 +1002,68 @@ commit='run_check() {
 level "a commit with only a note" pass "$notes" "$macro && $commit" "1 note" "committed: kept"
 level "a commit with a warning" findings "$preset" "$macro && $commit" \
     "[suspicious-code]" "!committed:"
+
+# ---- One finding for each defect ---------------------------------------------
+
+# one <name> <expected> <policies> <change> <patterns...>
+one() {
+    local kind=full name=$1 expected=$2 text=$3 change=$4
+    shift 4
+    check "one finding: $name" "$expected" "" "include_policies && policies $text && $change" "$@"
+}
+freed='replace src/scale.c "#include \"kit/scale.h\"" "#include \"kit/scale.h\"
+
+#include <stdlib.h>" && last src/scale.c "
+int after(void);
+int after(void) {
+    int *value = calloc(1, sizeof *value);
+    if (!value) {
+        return 0;
+    }
+    free(value);
+    return *value;
+}"'
+freed_text="pointer 'value' used after 'free' [memory-error]"
+freed_by="Seen by: -Wanalyzer-use-after-free, -Wuse-after-free, clang-analyzer-unix.Malloc, cppcheck-deallocret"
+memory_why="Why: memory that is gone or was never there makes the program fail at random"
+memory_instead="Instead: Check the pointer or index first, or have one owner decide when memory goes"
+show_full_report='afterwards() { cat build/static-analysis/full-report.txt; }'
+
+one "a use after free" findings "$preset" "$freed" \
+    "warning: $freed_text $freed_by $memory_why $memory_instead" "1 finding." \
+    "!What the tools said"
+one "what the tools said is in the report" findings "$preset" "$freed && $show_full_report" \
+    "What the tools said:" "note: call to 'free' here" "note: Memory is allocated" "1 finding."
+one "a note" pass "'behaviour_policy(GLOBAL MEMORY_ERROR INFO)'" "$freed && $show_full_report" \
+    "1 note, listed in" "note: $freed_text $freed_by" "No findings"
+one "a check above its rule" findings \
+    "$preset 'behaviour_policy(GLOBAL CHECK cppcheck-deallocret FAIL BECAUSE \"seen it\")'" \
+    "$freed" "error: $freed_text $freed_by Why: seen it $memory_instead" "1 finding." \
+    "!src/scale.c:17: warning:"
+two_rules='last src/label.cpp "
+int narrowed(double value);
+int narrowed(double value) {
+    int result = value;
+    return result;
+}"'
+level "two rules on one line" findings "$preset" "$two_rules" \
+    "[lossy-conversion] Seen by:" "[missing-const] Seen by: misc-const-correctness" \
+    "2 findings."
+level "texts from a policy" findings \
+    "$preset 'behaviour_policy(GLOBAL SUSPICIOUS_CODE WARN BECAUSE \"they bite; always\" INSTEAD \"write a [function]\")'" \
+    "$macro" "$named Why: they bite; always Instead: write a [function]" "1 finding."
+level "a text from a policy, and the other one" findings \
+    "$preset 'behaviour_policy(GLOBAL SUSPICIOUS_CODE FAIL BECAUSE \"they bite\")'" \
+    "$macro" "$named Why: they bite Instead: Write what is meant"
+# The hook lists what only stops the push apart from what stops the commit.
+partly='run_check() {
+    git add CMakeLists.txt conf src/scale.c include test behaviour_policies.cmake &&
+        git -c core.hooksPath=cmake/hooks -c user.name=t -c user.email=t@example.invalid \
+            commit -qm kept
+}'
+level "a commit with a finding in a file that isn't staged" findings "$preset" \
+    "$macro"' && last src/label.cpp "#define HALVED(x) x / 2" && '"$partly" \
+    "these only stop the push: src/label.cpp:" "For this commit: src/scale.c:8: warning:" \
+    "$named Why: it probably does something else than it seems to Instead: Write what is meant"
 
 finish
