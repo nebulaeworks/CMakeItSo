@@ -265,6 +265,13 @@ endfunction()
 #            checks are at PUSH and all others at COMMIT. BUILD is only for what the
 #            compiler finds, and SANITIZED_TESTS and MIN_COVERAGE only take PUSH
 #
+# A warning of the compiler at FAIL stops the build, and one at WARN AT BUILD is printed by
+# it. When the build stops, `cmake/check quick` says which rule it is, why it matters and
+# what to do instead. That holds for the sources in SOURCE_DIRS and FULL_SOURCE_DIRS of
+# add_static_analysis(), in the top-level project, with GCC or Clang. The compiler decides
+# by source file, so a header stops the build if a source that includes it has the warning
+# at FAIL, and that goes for a dependency's header too, if it isn't a SYSTEM one.
+#
 # The findings that the policy holds for say why it matters with the text of BECAUSE, and
 # what to do with that of INSTEAD, where the policy has them.
 #
@@ -608,17 +615,15 @@ function(_behaviour_find_groups OUT_VAR SUBSYSTEM)
     set(${OUT_VAR} "${FOUND}" PARENT_SCOPE)
 endfunction()
 
-# Sets <PREFIX>_LEVEL, _LIMIT, _HARD_LEVEL, _HARD_LIMIT, _WHY, _INSTEAD and _AT to what
-# holds at PATH for CHECK, which belongs to the rule RULE_NAME. Either can be empty. PATH
-# is relative to the project, or whole.
-function(_behaviour_find_level PREFIX RULE_NAME CHECK PATH)
+# Sets OUT_OWNER to the subsystem that PATH is in, or to nothing, and OUT_PATTERNS to the
+# patterns of the policies that cover it. PATH is relative to the project, or whole. Call
+# _behaviour_read_owners() first.
+function(_behaviour_find_place OUT_OWNER OUT_PATTERNS PATH)
     cmake_path(ABSOLUTE_PATH PATH BASE_DIRECTORY "${CMAKE_SOURCE_DIR}" NORMALIZE)
-    _behaviour_read_owners()
     classify(OWNER KIND "${PATH}")
     if("${OWNER}" STREQUAL "*")
         set(OWNER "")
     endif()
-    _behaviour_find_groups(GROUPS "${OWNER}")
 
     cmake_path(RELATIVE_PATH PATH BASE_DIRECTORY "${CMAKE_SOURCE_DIR}" OUTPUT_VARIABLE RELATIVE)
     set(MATCHING)
@@ -630,6 +635,15 @@ function(_behaviour_find_level PREFIX RULE_NAME CHECK PATH)
             list(APPEND MATCHING "${PATTERN}")
         endif()
     endforeach()
+    set(${OUT_OWNER} "${OWNER}" PARENT_SCOPE)
+    set(${OUT_PATTERNS} "${MATCHING}" PARENT_SCOPE)
+endfunction()
+
+# Sets <PREFIX>_LEVEL, _LIMIT, _HARD_LEVEL, _HARD_LIMIT, _WHY, _INSTEAD and _AT to what
+# holds for CHECK, which belongs to the rule RULE_NAME, at a place of the subsystem OWNER
+# that PATTERNS cover. All but PREFIX can be empty.
+function(_behaviour_find_level_at PREFIX RULE_NAME CHECK OWNER PATTERNS)
+    _behaviour_find_groups(GROUPS "${OWNER}")
 
     set(HOLDS_LEVEL OFF)
     foreach(KEY LIMIT HARD_LEVEL HARD_LIMIT AT)
@@ -650,7 +664,7 @@ function(_behaviour_find_level PREFIX RULE_NAME CHECK PATH)
     set(NAMES_GLOBAL "")
     set(NAMES_GROUP ${GROUPS})
     set(NAMES_SUBSYSTEM ${OWNER})
-    set(NAMES_PATHS ${MATCHING})
+    set(NAMES_PATHS ${PATTERNS})
     foreach(SCOPE GLOBAL GROUP SUBSYSTEM PATHS)
         foreach(SUBJECT IN LISTS SUBJECTS)
             _behaviour_find_policy(FOUND ${SCOPE} "${SUBJECT}" "${NAMES_${SCOPE}}")
@@ -678,6 +692,213 @@ function(_behaviour_find_level PREFIX RULE_NAME CHECK PATH)
     endforeach()
     set(${PREFIX}_WHY "${WHY}" PARENT_SCOPE)
     set(${PREFIX}_INSTEAD "${INSTEAD}" PARENT_SCOPE)
+endfunction()
+
+# The same as _behaviour_find_level_at(), at PATH, which is relative to the project, or
+# whole.
+function(_behaviour_find_level PREFIX RULE_NAME CHECK PATH)
+    _behaviour_read_owners()
+    _behaviour_find_place(OWNER PATTERNS "${PATH}")
+    _behaviour_find_level_at(IS "${RULE_NAME}" "${CHECK}" "${OWNER}" "${PATTERNS}")
+    foreach(KEY IN LISTS _BEHAVIOUR_KEYS ITEMS WHY INSTEAD)
+        set(${PREFIX}_${KEY} "${IS_${KEY}}" PARENT_SCOPE)
+    endforeach()
+endfunction()
+
+# ---- In the build ------------------------------------------------------------
+
+# Sets OUT_VAR to the sources in DIRS that the targets in DIR and below compile, each as
+# <target>|<file>, and once for each directory of targets. Those of submodules and in the
+# build directory are someone else's.
+function(_behaviour_find_sources OUT_VAR DIR DIRS)
+    set(FOUND)
+    set(SEEN)
+    get_property(TARGETS DIRECTORY "${DIR}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(TARGET IN LISTS TARGETS)
+        get_target_property(TYPE ${TARGET} TYPE)
+        get_target_property(SOURCES ${TARGET} SOURCES)
+        if(NOT "${TYPE}" MATCHES "^((STATIC|SHARED|MODULE|OBJECT)_LIBRARY|EXECUTABLE)$" OR NOT SOURCES)
+            continue()
+        endif()
+        foreach(FILE IN LISTS SOURCES)
+            # Those that the checks look at. A generator expression doesn't end like this.
+            if(NOT "${FILE}" MATCHES "[.](c|cc|cpp|cxx)$")
+                continue()
+            endif()
+            cmake_path(ABSOLUTE_PATH FILE BASE_DIRECTORY "${DIR}" NORMALIZE)
+            set(IS_OURS FALSE)
+            foreach(SOURCE_DIR IN LISTS DIRS)
+                cmake_path(IS_PREFIX SOURCE_DIR "${FILE}" NORMALIZE IS_INSIDE)
+                if(IS_INSIDE)
+                    set(IS_OURS TRUE)
+                endif()
+            endforeach()
+            cmake_path(IS_PREFIX CMAKE_BINARY_DIR "${FILE}" NORMALIZE IS_BUILT)
+            if(IS_BUILT AND NOT "${CMAKE_BINARY_DIR}" STREQUAL "${CMAKE_SOURCE_DIR}")
+                set(IS_OURS FALSE)
+            endif()
+            cmake_path(GET FILE PARENT_PATH PARENT)
+            cmake_path(IS_PREFIX CMAKE_SOURCE_DIR "${PARENT}" NORMALIZE IS_INSIDE)
+            while(IS_OURS AND IS_INSIDE AND NOT "${PARENT}" STREQUAL "${CMAKE_SOURCE_DIR}")
+                if(EXISTS "${PARENT}/.git")
+                    set(IS_OURS FALSE)
+                endif()
+                cmake_path(GET PARENT PARENT_PATH PARENT)
+            endwhile()
+            if(IS_OURS AND NOT "${FILE}" IN_LIST SEEN)
+                list(APPEND SEEN "${FILE}")
+                list(APPEND FOUND "${TARGET}|${FILE}")
+            endif()
+        endforeach()
+    endforeach()
+    get_property(SUBDIRS DIRECTORY "${DIR}" PROPERTY SUBDIRECTORIES)
+    foreach(SUBDIR IN LISTS SUBDIRS)
+        _behaviour_find_sources(BELOW "${SUBDIR}" "${DIRS}")
+        list(APPEND FOUND ${BELOW})
+    endforeach()
+    set(${OUT_VAR} "${FOUND}" PARENT_SCOPE)
+endfunction()
+
+# Sets OUT_VAR to whether the compiler of LANGUAGE knows the warning. The answer is kept in
+# the cache.
+function(_behaviour_has_warning OUT_VAR LANGUAGE WARNING)
+    string(MAKE_C_IDENTIFIER "_BEHAVIOUR_${LANGUAGE}_HAS${WARNING}" RESULT)
+    set(CMAKE_REQUIRED_QUIET TRUE)
+    if("${CMAKE_${LANGUAGE}_COMPILER_ID}" MATCHES "Clang$")
+        # Without this, Clang only warns about one that it doesn't know.
+        set(CMAKE_REQUIRED_FLAGS -Werror=unknown-warning-option)
+    endif()
+    check_compiler_flag(${LANGUAGE} "${WARNING}" ${RESULT})
+    set(${OUT_VAR} "${${RESULT}}" PARENT_SCOPE)
+endfunction()
+
+# Sets OUT_FLAGS to the options for a source in LANGUAGE, at a place of the subsystem OWNER
+# that PATTERNS cover, and OUT_ERRORS to the names of the warnings that they make errors.
+# WARNINGS are those to look at.
+function(_behaviour_find_build_flags OUT_FLAGS OUT_ERRORS LANGUAGE WARNINGS OWNER PATTERNS)
+    set(FLAGS)
+    set(ERRORS)
+    set(LAST_FLAGS)
+    get_property(NAMES GLOBAL PROPERTY _BEHAVIOUR_CHECK_NAMES)
+    foreach(WARNING IN LISTS WARNINGS)
+        behaviour_find_rule(RULE_NAME "${WARNING}")
+        if("${RULE_NAME}" MATCHES "^(STYLE$|ARCHITECTURE)")
+            set(RULE_NAME "")
+        endif()
+        _behaviour_find_level_at(IS "${RULE_NAME}" "${WARNING}" "${OWNER}" "${PATTERNS}")
+        set(LEVEL "${IS_LEVEL}")
+        set(LIMIT "${IS_LIMIT}")
+        if("${IS_HARD_LEVEL}" STREQUAL "FAIL")
+            set(LEVEL FAIL)
+            set(LIMIT "${IS_HARD_LIMIT}")
+        endif()
+        _behaviour_find_step(STEP "${IS_AT}" "${WARNING}" "${LEVEL}")
+        string(REGEX REPLACE "^-W" "" NAME "${WARNING}")
+        if(NOT "${STEP}" STREQUAL "BUILD" OR NOT "${LEVEL}" MATCHES "^(FAIL|WARN)$")
+            # Another warning of the rule can turn this one on as part of its group.
+            if(NOT "${RULE_NAME}" STREQUAL "" AND "${WARNING}" IN_LIST NAMES)
+                _behaviour_find_level_at(RULE "${RULE_NAME}" "" "${OWNER}" "${PATTERNS}")
+                if("${RULE_LEVEL}" STREQUAL "FAIL" AND "${LEVEL}" STREQUAL "OFF")
+                    list(APPEND LAST_FLAGS "-Wno-${NAME}")
+                elseif("${RULE_LEVEL}" STREQUAL "FAIL")
+                    list(APPEND LAST_FLAGS "-Wno-error=${NAME}")
+                endif()
+            endif()
+            continue()
+        endif()
+
+        set(OPTION "${WARNING}")
+        set(PROBE "${WARNING}")
+        set(ERROR "-Werror=${NAME}")
+        if("${NAME}" STREQUAL "frame-larger-than")
+            # A CHECK has no number if its rule is off.
+            if("${LIMIT}" STREQUAL "")
+                continue()
+            endif()
+            set(OPTION "${WARNING}=${LIMIT}")
+            set(PROBE "${WARNING}=1024")
+            if("${CMAKE_${LANGUAGE}_COMPILER_ID}" STREQUAL "GNU")
+                set(ERROR "-Werror=${NAME}=${LIMIT}")
+            endif()
+        endif()
+        _behaviour_has_warning(IS_KNOWN ${LANGUAGE} "${PROBE}")
+        if(NOT IS_KNOWN)
+            continue()
+        endif()
+        list(APPEND FLAGS "${OPTION}")
+        if("${LEVEL}" STREQUAL "FAIL")
+            list(APPEND FLAGS "${ERROR}")
+            list(APPEND ERRORS "${NAME}")
+        endif()
+    endforeach()
+    # These only have something to undo if there are errors.
+    if(ERRORS)
+        list(APPEND FLAGS ${LAST_FLAGS})
+    endif()
+    set(${OUT_FLAGS} "${FLAGS}" PARENT_SCOPE)
+    set(${OUT_ERRORS} "${ERRORS}" PARENT_SCOPE)
+endfunction()
+
+# Has the build stop at what the compiler finds for a rule at FAIL, and print what is at
+# WARN AT BUILD. Each source gets the warnings that hold at its place, as the compiler only
+# sees a header through the sources that include it. Which warnings are errors in which
+# source is written to the file that the checks read, to have them as warnings again.
+function(_behaviour_add_build_flags)
+    _behaviour_get(BUILD_FILE BUILD_FILE)
+    _behaviour_get(DIRS SOURCE_DIRS)
+    if("${BUILD_FILE}" STREQUAL "")
+        return()
+    endif()
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+    include(CheckCompilerFlag)
+
+    set(WARNINGS ${_BEHAVIOUR_PATTERN_WARNINGS})
+    foreach(RULE_NAME IN LISTS _BEHAVIOUR_RULES)
+        list(APPEND WARNINGS ${_BEHAVIOUR_CHECKS_${RULE_NAME}})
+    endforeach()
+    get_property(NAMES GLOBAL PROPERTY _BEHAVIOUR_CHECK_NAMES)
+    list(APPEND WARNINGS ${NAMES})
+    # GCC's analyzer doesn't run in the build.
+    list(FILTER WARNINGS INCLUDE REGEX "^-W[^*]+$")
+    list(FILTER WARNINGS EXCLUDE REGEX "^-Wanalyzer-")
+    list(REMOVE_DUPLICATES WARNINGS)
+
+    _behaviour_read_owners()
+    _behaviour_find_sources(SOURCES "${CMAKE_SOURCE_DIR}" "${DIRS}")
+    set(TEXT "")
+    foreach(ENTRY IN LISTS SOURCES)
+        string(REGEX MATCH "^([^|]+)[|](.+)$" IGNORED "${ENTRY}")
+        set(TARGET "${CMAKE_MATCH_1}")
+        set(FILE "${CMAKE_MATCH_2}")
+        get_source_file_property(LANGUAGE "${FILE}" TARGET_DIRECTORY ${TARGET} LANGUAGE)
+        if(NOT LANGUAGE)
+            set(LANGUAGE CXX)
+            if("${FILE}" MATCHES "[.]c$")
+                set(LANGUAGE C)
+            endif()
+        endif()
+        # MSVC has other names for its warnings.
+        if(NOT "${LANGUAGE}" MATCHES "^(C|CXX)$"
+           OR NOT "${CMAKE_${LANGUAGE}_COMPILER_ID}" MATCHES "^(GNU|Clang|AppleClang)$"
+           OR "${CMAKE_${LANGUAGE}_COMPILER_FRONTEND_VARIANT}" STREQUAL "MSVC")
+            continue()
+        endif()
+        _behaviour_find_place(OWNER PATTERNS "${FILE}")
+        string(SHA1 KEY "${LANGUAGE}|${OWNER}|${PATTERNS}")
+        if(NOT DEFINED "FLAGS_${KEY}")
+            _behaviour_find_build_flags("FLAGS_${KEY}" "ERRORS_${KEY}" ${LANGUAGE}
+                "${WARNINGS}" "${OWNER}" "${PATTERNS}")
+        endif()
+        if(NOT "${FLAGS_${KEY}}" STREQUAL "")
+            set_property(SOURCE "${FILE}" TARGET_DIRECTORY ${TARGET} APPEND PROPERTY
+                COMPILE_OPTIONS ${FLAGS_${KEY}})
+        endif()
+        if(NOT "${ERRORS_${KEY}}" STREQUAL "")
+            string(SHA1 HASH "${FILE}")
+            string(APPEND TEXT "set(BUILD_ERRORS_${HASH} \"${ERRORS_${KEY}}\")\n")
+        endif()
+    endforeach()
+    file(WRITE "${BUILD_FILE}" "${TEXT}")
 endfunction()
 
 # ---- Which checks to run -----------------------------------------------------
@@ -1099,6 +1320,7 @@ function(_behaviour_finish)
         message(FATAL_ERROR "There are behaviour policies, but add_static_analysis() is never called, so nothing would check them")
     endif()
     _behaviour_write_settings()
+    _behaviour_add_build_flags()
     _behaviour_find_subsystems(SUBSYSTEMS)
     get_property(GROUPS GLOBAL PROPERTY _ARCH_GROUPS)
     _behaviour_get(COUNT COUNT)

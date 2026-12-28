@@ -117,7 +117,9 @@ endfunction()
 # clang-tidy, GCC's analyzer, Cppcheck and Flawfinder, and clang-tidy's file only
 # gives them their options. A warning of a check that is off is left out, and
 # check-quick also leaves out one that waits for the push. A tool that has nothing
-# else to say isn't run by check-quick.
+# else to say isn't run by check-quick. A warning of the compiler at FAIL also stops the
+# build of the sources in SOURCE_DIRS and FULL_SOURCE_DIRS. The sanitized build has no
+# behaviour policies.
 #
 # Exceptions go in CONFIG_DIR rather than in comments in the code. Both files
 # are optional:
@@ -202,6 +204,22 @@ function(add_static_analysis)
         endif()
     endif()
 
+    # What the compiler finds at FAIL also stops the build. behaviour.cmake sets that up
+    # once all the targets are there, and writes which warnings it made errors to
+    # BUILD_FILE, for the checks.
+    set(BUILD_ARGS)
+    if(HAS_POLICIES)
+        set(BUILD_FILE "${PROJECT_BINARY_DIR}/static-analysis/behaviour/build.cmake")
+        set(BUILD_ARGS "-DBUILD_FILE=${BUILD_FILE}")
+        set(DIRS)
+        foreach(DIR IN LISTS ANALYSIS_SOURCE_DIRS ANALYSIS_FULL_SOURCE_DIRS)
+            cmake_path(ABSOLUTE_PATH DIR BASE_DIRECTORY "${PROJECT_SOURCE_DIR}" NORMALIZE)
+            list(APPEND DIRS "${DIR}")
+        endforeach()
+        _behaviour_set(BUILD_FILE "${BUILD_FILE}")
+        _behaviour_set(SOURCE_DIRS "${DIRS}")
+    endif()
+
     find_program(CLANG_TIDY_EXECUTABLE clang-tidy)
     find_program(CPPCHECK_EXECUTABLE cppcheck)
     set(MISSING_TOOLS)
@@ -273,7 +291,7 @@ function(add_static_analysis)
             endif()
             list(JOIN TIDY_${KIND}_LIST "," CHECKS)
             # The compiler's warnings. The report leaves out those that are off.
-            set(TIDY_${KIND}_ARGS "-DTIDY_CHECKS=-*,${CHECKS},clang-diagnostic-*")
+            set(TIDY_${KIND}_ARGS "-DTIDY_CHECKS=-*,${CHECKS},clang-diagnostic-*" "${BUILD_ARGS}")
         endforeach()
 
         set(ANALYZER OFF)
@@ -281,7 +299,7 @@ function(add_static_analysis)
             set(ANALYZER ON)
         endif()
         list(JOIN WANTED_ANALYZER_OFF "," ANALYZER_OFF)
-        set(COMPILER_ARGS -DANALYZER=${ANALYZER} -DANALYZER_OFF=${ANALYZER_OFF})
+        set(COMPILER_ARGS -DANALYZER=${ANALYZER} -DANALYZER_OFF=${ANALYZER_OFF} "${BUILD_ARGS}")
 
         foreach(ID IN LISTS WANTED_CPPCHECK_OFF)
             list(APPEND CPPCHECK_SUPPRESSIONS "--suppress=${ID}")
@@ -334,7 +352,7 @@ function(add_static_analysis)
                         DEPENDS ${TIDY_QUICK_DEPENDS})
                 endif()
                 _add_file_check(METRICS_RESULTS metrics "${CLANG_TIDY_EXECUTABLE}" "${FILE}"
-                    COMPILED)
+                    COMPILED ARGS ${BUILD_ARGS})
             endforeach()
             list(APPEND CHECKED_FILES ${HEADERS} ${C_SOURCES} ${CXX_SOURCES})
         endif()
@@ -468,6 +486,11 @@ function(add_static_analysis)
     if(COMMAND add_subsystem)
         # The policies are already enforced in this one.
         list(PREPEND ANALYSIS_SANITIZED_ARGS -DARCHITECTURE_ENFORCE=OFF)
+    endif()
+    get_property(IS_DECLARED GLOBAL PROPERTY _BEHAVIOUR_STARTED)
+    if(PROJECT_IS_TOP_LEVEL AND IS_DECLARED)
+        # This one is for the tests, and the sanitizers make stacks larger.
+        list(PREPEND ANALYSIS_SANITIZED_ARGS -DBEHAVIOUR_ENFORCE=OFF)
     endif()
     add_custom_target(check-full
         ${REPORT_FULL}

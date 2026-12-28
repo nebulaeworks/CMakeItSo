@@ -102,6 +102,25 @@ function(run_tool OUT_VAR FINDINGS_FROM)
     set(${OUT_VAR} "${FINDINGS}" PARENT_SCOPE)
 endfunction()
 
+# Sets OUT_VAR to the options that have the warnings that the behaviour policies made
+# errors in SOURCE be warnings again, each after PREFIX. Then the tool looks at all of the
+# file, and the report gives the level. GCC wants = after frame-larger-than.
+function(find_downgrades OUT_VAR PREFIX IS_GCC)
+    set(OPTIONS)
+    if(BUILD_FILE)
+        include("${BUILD_FILE}")
+        cmake_path(SET FILE NORMALIZE "${SOURCE}")
+        string(SHA1 HASH "${FILE}")
+        foreach(NAME IN LISTS BUILD_ERRORS_${HASH})
+            if(IS_GCC AND NAME STREQUAL "frame-larger-than")
+                string(APPEND NAME "=")
+            endif()
+            list(APPEND OPTIONS "${PREFIX}-Wno-error=${NAME}")
+        endforeach()
+    endif()
+    set(${OUT_VAR} "${OPTIONS}" PARENT_SCOPE)
+endfunction()
+
 function(check_format)
     execute_process(
         COMMAND "${TOOL}" "-style=file:${CONFIG}" --dry-run -Werror "${SOURCE}"
@@ -130,9 +149,14 @@ function(check_compiler)
             list(APPEND ANALYZE_ARGS -fanalyzer ${OFF_OPTIONS})
         endif()
     endif()
+    set(IS_GCC FALSE)
+    if(TOOL STREQUAL "GNU")
+        set(IS_GCC TRUE)
+    endif()
+    find_downgrades(DOWNGRADES "" ${IS_GCC})
     # check_dependencies() reads the object file.
     file(REMOVE "${RESULT}.o")
-    run_tool(FINDINGS ERRORS ${COMPILE_ARGS} ${ANALYZE_ARGS} -c -o "${RESULT}.o")
+    run_tool(FINDINGS ERRORS ${COMPILE_ARGS} ${DOWNGRADES} ${ANALYZE_ARGS} -c -o "${RESULT}.o")
     file(WRITE "${RESULT}" "${FINDINGS}")
 endfunction()
 
@@ -151,7 +175,8 @@ function(check_tidy)
     elseif(CHECK STREQUAL "tidy-unlimited")
         list(APPEND TIDY_ARGS "--checks=-readability-function-*")
     endif()
-    run_tool(FINDINGS OUTPUT "${TOOL}" ${TIDY_ARGS} "${SOURCE}")
+    find_downgrades(DOWNGRADES "--extra-arg=" FALSE)
+    run_tool(FINDINGS OUTPUT "${TOOL}" ${TIDY_ARGS} ${DOWNGRADES} "${SOURCE}")
     file(WRITE "${RESULT}" "${FINDINGS}")
 endfunction()
 
@@ -226,9 +251,10 @@ function(check_metrics)
         "readability-function-cognitive-complexity.Threshold: 0, "
         "readability-function-size.LineThreshold: 0, "
         "readability-function-size.ParameterThreshold: 0}}")
+    find_downgrades(DOWNGRADES "--extra-arg=" FALSE)
     run_tool(FINDINGS OUTPUT "${TOOL}" -quiet -p "${BUILD_DIR}"
         "--checks=-*,readability-function-cognitive-complexity,readability-function-size"
-        "--config=${TIDY_CONFIG}" "--header-filter=^$" "${SOURCE}")
+        "--config=${TIDY_CONFIG}" "--header-filter=^$" ${DOWNGRADES} "${SOURCE}")
     file(WRITE "${RESULT}" "${FINDINGS}")
 endfunction()
 
@@ -736,7 +762,16 @@ macro(find_level)
        OR "${WRITTEN_TAGS}" MATCHES "^-Werror=analyzer-")
         set(IS_WARNING TRUE)
     endif()
-    list(REMOVE_ITEM WRITTEN_TAGS -warnings-as-errors)
+    # The project's own -Werror makes an error of a warning of a rule. It has that rule,
+    # like what other tools say about it, but stays an error. clang-tidy only names the
+    # warning then, and calls what isn't one clang-diagnostic-error.
+    set(IS_FROM_WERROR FALSE)
+    if(NOT IS_WARNING AND "${WRITTEN_TAGS}" MATCHES "^(-Werror([;=]|$)|clang-diagnostic-)"
+       AND NOT "${WRITTEN_TAGS}" STREQUAL "clang-diagnostic-error")
+        set(IS_FROM_WERROR TRUE)
+        set(IS_WARNING TRUE)
+    endif()
+    list(REMOVE_ITEM WRITTEN_TAGS -warnings-as-errors -Werror)
     set(EXEMPT_TAGS ${WRITTEN_TAGS})
     list(FILTER EXEMPT_TAGS INCLUDE REGEX
         "^(tool-failed|syntaxError|preprocessorErrorDirective|clang-format|dependency-loop)$")
@@ -782,6 +817,12 @@ macro(find_level)
             endif()
         endforeach()
         list(REMOVE_DUPLICATES TAGS)
+        if(IS_FROM_WERROR AND "${FOUND_LEVEL}" STREQUAL "OFF")
+            set(FOUND_LEVEL "")
+            set(TAGS)
+        elseif(IS_FROM_WERROR)
+            set(FOUND_LEVEL FAIL)
+        endif()
     endif()
 endmacro()
 
