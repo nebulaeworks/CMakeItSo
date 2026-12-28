@@ -39,7 +39,13 @@
 #         number: MAX_STACK_BYTES, the most bytes, and MIN_COVERAGE, the fewest
 #         percents
 #
-# Without a preset, everything is OFF that the project doesn't set.
+# behaviour_preset(embedded) sets the same, and:
+#
+#   FAIL  RECURSION, VARIABLE_ARRAY
+#   WARN  FLOAT_EQUALITY, MAX_STACK_BYTES 1024
+#
+# Without a preset, everything is OFF that the project doesn't set. docs/behaviour.md says
+# more about the rules.
 #
 # SANITIZED_TESTS has check-full build the project with the build type Sanitized (see
 # add_sanitized_build_type()) and run its tests there. A test that fails is a finding, and
@@ -71,11 +77,14 @@ set(_BEHAVIOUR_NUMBER_RULES MAX_STACK_BYTES MIN_COVERAGE)
 set(_BEHAVIOUR_GLOBAL_RULES SANITIZED_TESTS)
 # These take a test run, which only check-full has.
 set(_BEHAVIOUR_PUSH_RULES SANITIZED_TESTS MIN_COVERAGE)
-set(_BEHAVIOUR_PRESETS recommended)
+set(_BEHAVIOUR_PRESETS recommended embedded)
+# Each entry is <rule>=<level>, or <rule>=<number>=<level> for a rule with a number.
 set(_BEHAVIOUR_PRESET_recommended
     MEMORY_ERROR=WARN UNINITIALISED=WARN LEAK=WARN BAD_ARITHMETIC=WARN
     LOSSY_CONVERSION=WARN MISSED_CASE=WARN IGNORED_FAILURE=WARN SUSPICIOUS_CODE=WARN
     MISSING_CONST=WARN WASTED_WORK=WARN NOT_PORTABLE=WARN SANITIZED_TESTS=FAIL)
+set(_BEHAVIOUR_PRESET_embedded ${_BEHAVIOUR_PRESET_recommended}
+    RECURSION=FAIL VARIABLE_ARRAY=FAIL FLOAT_EQUALITY=WARN MAX_STACK_BYTES=1024=WARN)
 # What a finding of each rule says, unless the policy has BECAUSE or INSTEAD. STYLE is for
 # the checks that only CHECK can turn on. Only the report reads these.
 function(_behaviour_text RULE_NAME WHY INSTEAD)
@@ -143,7 +152,7 @@ _behaviour_text(STYLE
 set(_BEHAVIOUR_KEYS LEVEL LIMIT HARD_LEVEL HARD_LIMIT AT)
 # For _behaviour_finish(), which runs in the top directory.
 foreach(_BEHAVIOUR_NAME RULES NUMBER_RULES GLOBAL_RULES PUSH_RULES PRESETS PRESET_recommended
-        KEYS)
+        PRESET_embedded KEYS)
     set(_BEHAVIOUR_${_BEHAVIOUR_NAME} "${_BEHAVIOUR_${_BEHAVIOUR_NAME}}" CACHE INTERNAL "")
 endforeach()
 
@@ -176,9 +185,10 @@ function(_behaviour_check_order CALL)
     endif()
 endfunction()
 
-# behaviour_preset(recommended)
+# behaviour_preset(<recommended|embedded>)
 #
-# Sets the levels that are listed at the top of this file. It is wider than GLOBAL, so
+# Sets the levels that are listed at the top of this file. embedded is recommended, and
+# more for a program that runs on a microcontroller. A preset is wider than GLOBAL, so
 # any policy for the same rule replaces it, with BECAUSE if it is looser.
 function(behaviour_preset NAME)
     if(NOT PROJECT_IS_TOP_LEVEL)
@@ -197,9 +207,10 @@ function(behaviour_preset NAME)
     _behaviour_set(PRESET ${NAME})
     foreach(ENTRY IN LISTS _BEHAVIOUR_PRESET_${NAME})
         string(REPLACE "=" ";" PARTS "${ENTRY}")
-        list(GET PARTS 0 RULE_NAME)
-        list(GET PARTS 1 LEVEL)
+        list(POP_FRONT PARTS RULE_NAME)
+        list(POP_BACK PARTS LEVEL)
         _behaviour_set("PRESET_${RULE_NAME}" ${LEVEL})
+        _behaviour_set("PRESET_LIMIT_${RULE_NAME}" "${PARTS}")
     endforeach()
     _behaviour_start()
 endfunction()
@@ -279,10 +290,11 @@ endfunction()
 #
 # A warning of the compiler at FAIL stops the build, and one at WARN AT BUILD is printed by
 # it. When the build stops, `cmake/check quick` says which rule it is, why it matters and
-# what to do instead. That holds for the sources in SOURCE_DIRS and FULL_SOURCE_DIRS of
-# add_static_analysis(), in the top-level project, with GCC or Clang. The compiler decides
-# by source file, so a header stops the build if a source that includes it has the warning
-# at FAIL, and that goes for a dependency's header too, if it isn't a SYSTEM one.
+# what to do instead, except for C++ in FULL_SOURCE_DIRS, which takes `cmake/check full`.
+# Both hold for the sources in SOURCE_DIRS and FULL_SOURCE_DIRS of add_static_analysis(),
+# in the top-level project, with GCC or Clang. The compiler decides by source file, so a
+# header stops the build if a source that includes it has the warning at FAIL, and that
+# goes for a dependency's header too, if it isn't a SYSTEM one.
 #
 # The findings that the policy holds for say why it matters with the text of BECAUSE, and
 # what to do with that of INSTEAD, where the policy has them.
@@ -676,6 +688,7 @@ function(_behaviour_find_level_at PREFIX RULE_NAME CHECK OWNER PATTERNS)
         _behaviour_get(PRESET_LEVEL "PRESET_${RULE_NAME}")
         if(PRESET_LEVEL)
             set(HOLDS_LEVEL ${PRESET_LEVEL})
+            _behaviour_get(HOLDS_LIMIT "PRESET_LIMIT_${RULE_NAME}")
         endif()
     endif()
     set(SUBJECTS ${RULE_NAME})
@@ -1044,7 +1057,7 @@ function(_behaviour_find_check_warnings OUT_VAR LANGUAGE)
     include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
     include(CheckCompilerFlag)
 
-    set(LOWEST "")
+    _behaviour_get(LOWEST PRESET_LIMIT_MAX_STACK_BYTES)
     _behaviour_get(COUNT COUNT)
     if(COUNT)
         foreach(NUMBER RANGE 1 ${COUNT})
@@ -1182,7 +1195,7 @@ function(_behaviour_write_settings)
     set(PROPERTIES _BEHAVIOUR_PATTERNS _ARCH_SUBSYSTEMS _ARCH_GROUPS _BEHAVIOUR_COUNT
         _COVERAGE_SUMMARY _COVERAGE_PROBLEM _COVERAGE_HOW)
     foreach(RULE_NAME IN LISTS _BEHAVIOUR_RULES)
-        list(APPEND PROPERTIES _BEHAVIOUR_PRESET_${RULE_NAME})
+        list(APPEND PROPERTIES _BEHAVIOUR_PRESET_${RULE_NAME} _BEHAVIOUR_PRESET_LIMIT_${RULE_NAME})
     endforeach()
     _behaviour_get(COUNT COUNT)
     if(COUNT)
@@ -1262,6 +1275,7 @@ function(_behaviour_check_looser NUMBER SUBSYSTEM RULE_NAME CHECK)
         _behaviour_get(PRESET_LEVEL "PRESET_${RULE_NAME}")
         if(PRESET_LEVEL)
             set(WIDE_LEVEL ${PRESET_LEVEL})
+            _behaviour_get(WIDE_LIMIT "PRESET_LIMIT_${RULE_NAME}")
             _behaviour_get(PRESET PRESET)
             set(OTHER_CALL "behaviour_preset(${PRESET})")
         endif()

@@ -472,7 +472,7 @@ rejected "a pattern outside the project" "'behaviour_policy(PATHS /usr/* LEAK FA
 rejected "a directory as a pattern" "'behaviour_policy(PATHS src/ LEAK FAIL)'" \
     "write src/* for what is in it"
 rejected "an unknown preset" "'behaviour_preset(strict)'" \
-    "behaviour_preset(strict): there is no such preset. There are: recommended"
+    "behaviour_preset(strict): there is no such preset. There are: recommended embedded"
 rejected "two presets" "'behaviour_preset(recommended)' 'behaviour_preset(recommended)'" \
     "there already is behaviour_preset(recommended)"
 rejected "a preset with more" "'behaviour_preset(recommended WARN)'" \
@@ -567,8 +567,8 @@ with_subsystems "a looser group beside a FINAL one" pass \
     "'behaviour_policy(GROUP portable LEAK FAIL FINAL)' \
      'behaviour_policy(GROUP sound LEAK WARN BECAUSE \"the other one holds\")'"
 
-# Prints the level of each rule, check and path after it.
-print_levels() {
+# Defines print_levels(), which prints the level of each rule, check and path after it.
+define_print_levels() {
     cat >> CMakeLists.txt <<'EOF'
 function(print_levels)
     foreach(QUERY IN LISTS ARGN)
@@ -582,6 +582,10 @@ function(print_levels)
         message(STATUS "${QUERY} is ${IS_LEVEL} ${IS_LIMIT} ${IS_HARD_LEVEL} ${IS_HARD_LIMIT} <${IS_WHY}> <${IS_INSTEAD}> ${IS_AT}.")
     endforeach()
 endfunction()
+EOF
+}
+print_levels() {
+    define_print_levels && cat >> CMakeLists.txt <<'EOF'
 print_levels(
     "LEAK - src/scale.c"
     "LEAK - wire/src/wire.c"
@@ -637,6 +641,32 @@ check "policy: the levels at paths" pass "" "$subsystems && $with_policies && pr
     "-none- readability-magic-numbers src/scale.c is OFF <> <> ." \
     "-none- readability-magic-numbers wire/src/wire.c is WARN <> <> ." \
     "SANITIZED_TESTS - src/scale.c is FAIL <> <> ."
+
+embedded="'behaviour_preset(embedded)'"
+print_embedded() {
+    define_print_levels && printf 'print_levels(%s)\n' '"LEAK - src/scale.c"
+        "RECURSION - src/scale.c" "VARIABLE_ARRAY - src/scale.c" "FLOAT_EQUALITY - src/scale.c"
+        "MAX_STACK_BYTES - src/scale.c" "UNSAFE_CALL - src/scale.c"
+        "SANITIZED_TESTS - src/scale.c" "MIN_COVERAGE - src/scale.c"' >> CMakeLists.txt
+}
+check "policy: the embedded preset" pass "" "$with_policies && print_embedded && policies $embedded" \
+    "LEAK - src/scale.c is WARN <> <> ." \
+    "RECURSION - src/scale.c is FAIL <> <> ." \
+    "VARIABLE_ARRAY - src/scale.c is FAIL <> <> ." \
+    "FLOAT_EQUALITY - src/scale.c is WARN <> <> ." \
+    "MAX_STACK_BYTES - src/scale.c is WARN 1024 <> <> ." \
+    "UNSAFE_CALL - src/scale.c is OFF <> <> ." \
+    "SANITIZED_TESTS - src/scale.c is FAIL <> <> ." \
+    "MIN_COVERAGE - src/scale.c is OFF <> <> ."
+rejected "looser than the embedded preset" \
+    "$embedded 'behaviour_policy(GLOBAL RECURSION WARN)'" \
+    "behaviour_policy(GLOBAL RECURSION) is looser than behaviour_preset(embedded), so it needs BECAUSE"
+rejected "a larger stack than the embedded preset's" \
+    "$embedded 'behaviour_policy(GLOBAL MAX_STACK_BYTES 2048 WARN)'" \
+    "behaviour_policy(GLOBAL MAX_STACK_BYTES) is looser than behaviour_preset(embedded), so it needs BECAUSE"
+accepted "stricter than the embedded preset" \
+    "$embedded 'behaviour_policy(GLOBAL MAX_STACK_BYTES 512 WARN 1024 FAIL)' \
+     'behaviour_policy(GLOBAL FLOAT_EQUALITY FAIL)'"
 
 # A project that is part of another one has no say there.
 part='mkdir part && printf "%s\n" "project(part LANGUAGES C)" "include(behaviour)" \
@@ -1145,13 +1175,11 @@ for compiler in gcc clang; do
             "uninitialized" "$file:$line: error: " "[uninitialised] Seen by:" \
             "2 findings." "$finished" "!tool-failed"
     done
-    # GCC points at the end of the function, and Clang at its name.
-    line=13
-    [[ $compiler == clang ]] && line=9
+    # The findings name the line where the function starts, though GCC points at its end.
     stopped "a stack that is too large, with $compiler" "$with" \
         "'behaviour_policy(GLOBAL MAX_STACK_BYTES 1024 FAIL)'" \
         "last src/scale.c '$large_stack'" \
-        "frame" "src/scale.c:$line: error: " "[max-stack-bytes]" "1 finding." "$finished" \
+        "frame" "src/scale.c:9: error: " "[max-stack-bytes]" "1 finding." "$finished" \
         "!tool-failed"
     built "a check that is off in a rule at FAIL, with $compiler" "$with" \
         "'behaviour_policy(GLOBAL LOSSY_CONVERSION FAIL)' \
@@ -1175,6 +1203,9 @@ stopped "a target that is added later" "" "$exact" \
 stopped "a test, in FULL_SOURCE_DIRS" "" "$exact" \
     'printf "%s\n" "$floats" > test/floats.c' \
     "-Werror=float-equal" "test/floats.c:3: error: " "[float-equality]"
+stopped "a test in C++, in FULL_SOURCE_DIRS" "" "$exact" \
+    'printf "%s\n" "$floats" > test/floats.cpp && sed -i "s|test/kit_test.cpp|& test/floats.cpp|" CMakeLists.txt && kind=full' \
+    "-Werror=float-equal" "test/floats.cpp:3: error: " "[float-equality]"
 
 # After an error, GCC's analyzer wouldn't run.
 stopped "the rest of the file is still analysed" "" "$preset $exact" \
@@ -1284,6 +1315,16 @@ frame() {
         "    char buffer[$1] = {0};" "    buffer[at] = 1;" "    return buffer[0];" "}"
 }
 two_numbers="'behaviour_policy(GLOBAL MAX_STACK_BYTES 512 WARN 1024 FAIL)'"
+method='
+struct Deep {
+    int at(int index) {
+        char buffer[700] = {0};
+        buffer[index] = 1;
+        return buffer[0];
+    }
+};
+int deep(int index);
+int deep(int index) { return Deep{}.at(index); }'
 
 for compiler in gcc clang; do
     with=""
@@ -1316,7 +1357,17 @@ for compiler in gcc clang; do
         found "a stack over the second number, $where" findings "$with" "$two_numbers" \
             "last $file '$(frame 2000)'" ": error: " "${over}1024$end" "[max-stack-bytes]" \
             "1 finding."
+        # GCC reports it at the closing brace, which wouldn't say which function is meant.
+        found "a stack is accepted by the first line of its function, $where" findings "$with" \
+            "$two_numbers" "last $file '$(frame 700)'" "| int deep(int at) {" "!| }"
     done
+    found "a stack that is accepted, with $compiler" pass "$with" "$two_numbers" \
+        "last src/scale.c '$(frame 700)' && printf '%s\n' \
+            'max-stack-bytes | src/scale.c | t | int deep(int at) {' > conf/behaviour_accepted.txt" \
+        "No findings"
+    # The line is that of the function, not of what is around it.
+    found "a stack is accepted by the first line of its method, with $compiler" findings "$with" \
+        "$two_numbers" "last src/label.cpp '$method'" "| int at(int index) {" "!| }"
     built "a stack over the first number only, with $compiler" "$with" "$two_numbers" \
         "last src/label.cpp '$(frame 700)'"
     stopped "a stack over the second number, in C++, with $compiler" "$with" "$two_numbers" \
@@ -1334,6 +1385,20 @@ for compiler in gcc clang; do
         "src/scale.c:11: error: " "[uninitialised]" "-Wuninitialized"
 done
 
+found "a stack over the embedded preset's" findings "" "$embedded" \
+    "last src/scale.c '$(frame 2000)'" ": warning: " "is larger than 1024" "[max-stack-bytes]" \
+    "1 finding."
+found "a stack within the embedded preset's" pass "" "$embedded" \
+    "last src/scale.c '$(frame 700)'" "No findings"
+found "the embedded preset's number replaced" pass "" \
+    "$embedded 'behaviour_policy(GLOBAL MAX_STACK_BYTES 4096 WARN BECAUSE \"big\")'" \
+    "last src/scale.c '$(frame 2000)'" "No findings"
+found "what the embedded preset adds" findings "" "$embedded" \
+    "last src/scale.c '$floats$recursive$sized'" "[float-equality]" "[recursion]" \
+    "[variable-array]" "3 findings."
+stopped "what the embedded preset has at FAIL" "" "$embedded" "last src/scale.c '$sized'" \
+    "[variable-array]" "1 finding."
+
 found "a number for some files" findings "" \
     "'behaviour_policy(GLOBAL MAX_STACK_BYTES 4096 FAIL)' \
      'behaviour_policy(PATHS src/label* MAX_STACK_BYTES 512 FAIL)'" \
@@ -1345,8 +1410,14 @@ found "a CHECK over the two numbers" findings "" \
 found "warnings that the project has turned off" findings "" "$(warned FLOAT_EQUALITY)" \
     'replace CMakeLists.txt "kit PRIVATE -Wall" "kit PRIVATE -w -Wall" && last src/scale.c "$floats"' \
     "[float-equality]"
-found "C++ of FULL_SOURCE_DIRS" findings "" "$(warned FLOAT_EQUALITY)" \
-    'printf "%s\n" "$floats" > test/floats.cpp' "test/floats.cpp:3: warning: " "[float-equality]"
+# Compiling C++ tests takes long, so it waits for check-full. Those in C don't.
+found "not the C++ of FULL_SOURCE_DIRS" pass "" "$(warned FLOAT_EQUALITY)" \
+    'printf "%s\n" "$floats" > test/floats.cpp' "No findings"
+found "the C++ of FULL_SOURCE_DIRS with check full" findings "" "$(warned FLOAT_EQUALITY)" \
+    'printf "%s\n" "$floats" > test/floats.cpp && kind=full' \
+    "test/floats.cpp:3: warning: " "[float-equality]"
+found "the C of FULL_SOURCE_DIRS" findings "" "$(warned FLOAT_EQUALITY)" \
+    'printf "%s\n" "$floats" > test/floats.c' "test/floats.c:3: warning: " "[float-equality]"
 found "C++ that doesn't compile, with nothing on" findings "" \
     "'behaviour_policy(GLOBAL SANITIZED_TESTS FAIL)'" \
     'last src/label.cpp "int wrong() { return valeu; }"' "src/label.cpp:" "valeu"

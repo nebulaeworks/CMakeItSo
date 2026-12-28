@@ -10,6 +10,9 @@ the project's own code. Subsystems add the rules about the boundaries between pa
 This page says how to start, and lists the rules. The comments in `architecture.cmake`
 have the details of each function and rule.
 
+What the program may do when it runs, such as whether it leaks, isn't architecture. That is
+for [the behaviour policies](behaviour.md).
+
 ## Getting started
 
 The project has to be in a Git repository. These examples take CMakeItSo to be in `cmake/`.
