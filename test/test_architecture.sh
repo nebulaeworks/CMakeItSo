@@ -363,6 +363,15 @@ check "a function declared by hand" build "" \
     "$by_hand && first card/src/card.c 'int wire_secret(void);'" \
     "card/src/card.c:1: error: card uses wire_secret from wire, but declares it itself [call-without-header]" \
     "nothing shows that card depends on wire/src/wire.c"
+check "a function declared by hand in a source that another target compiles too" build "" \
+    "$by_hand && first card/src/card.c 'int wire_secret(void);' &&
+     echo 'int copy_own(void); int copy_own(void) { return 0; }' > own.c &&
+     printf '%s\n' 'add_library(zcopy STATIC own.c card/src/card.c)' \
+         'target_include_directories(zcopy PRIVATE card/include audio/include wire/include' \
+         '    rates/include vendor)' \
+         'target_compile_definitions(zcopy PRIVATE KIT_CHANNELS=2)' \
+         'add_dependencies(card zcopy)' >> CMakeLists.txt" \
+    "card uses wire_secret from wire, but declares it itself"
 check "a function declared by hand in a private header" build "" \
     "$by_hand && last card/src/driver.h 'int wire_secret(void);'" \
     "card uses wire_secret from wire, but declares it itself"
@@ -1906,6 +1915,99 @@ check "no subsystems: a pointer in a header without a comment" pass "" \
      echo "arch_policy(GLOBAL UNDOCUMENTED_POINTER WARN)" > architecture_policies.cmake' \
     "include/plain/plain.h:3: warning: plain_view::values is a pointer" "[undocumented-pointer]"
 
+# ---- Loops of files ----------------------------------------------------------
+
+no_loops='policy "arch_policy(GLOBAL NO_FILE_LOOPS WARN)"'
+# Gives audio a second source, which uses audio.c and is used by it.
+add_loop='printf "%s\n" "int audio_mix(int, int);" "int mix_twice(int x);" \
+        "int mix_twice(int x) { return audio_mix(x, x); }" > audio/src/mix.c &&
+    printf "%s\n" "int mix_twice(int x);" "int audio_again(int x);" \
+        "int audio_again(int x) { return mix_twice(x); }" >> audio/src/audio.c &&
+    replace CMakeLists.txt "SOURCES audio/src/audio.c" "SOURCES audio/src/audio.c audio/src/mix.c"'
+# The same in C++, where only the #include lines say who uses whom.
+add_cpp_loop='for pair in "one two" "two one"; do
+        read -r name other <<< "$pair"
+        printf "%s\n" "#pragma once" "int panel_$name(int x);" > panel/src/$name.hpp
+        printf "%s\n" "#include \"$name.hpp\"" "#include \"$other.hpp\"" \
+            "int panel_$name(int x) { return x > 0 ? panel_$other(x - 1) : 0; }" > panel/src/$name.cpp
+    done &&
+    replace CMakeLists.txt "SOURCES panel/src/panel.cpp" \
+        "SOURCES panel/src/panel.cpp panel/src/one.cpp panel/src/two.cpp"'
+audio_loop="audio has 2 files that use each other in a loop: audio.c uses mix.c, mix.c uses audio.c"
+# Prints how often the report has a loop of files.
+loops='configure && build &&
+    echo "loops: $(grep -c "\[no-file-loops\]" build/architecture/report.txt)"'
+
+check "file loops: in C, once" pass "" \
+    "$no_loops && $add_loop && $loops" \
+    "audio/src/audio.c:5: warning: $audio_loop [no-file-loops]" "loops: 1"
+check "file loops: in C++, once" pass "" \
+    "$no_loops && $add_cpp_loop && $loops" \
+    "panel has 2 files that use each other in a loop: one.cpp uses two.cpp, two.cpp uses one.cpp" \
+    "loops: 1"
+check "file loops: in C with Clang" pass "$clang_args" "$no_loops && $add_loop" "$audio_loop"
+check "file loops: none" pass "" \
+    'policy "arch_policy(GLOBAL NO_FILE_LOOPS FAIL)"' "!no-file-loops" "!error:"
+check "file loops: off without a policy" pass "" "$add_loop && $add_cpp_loop" "!no-file-loops"
+check "file loops: the preset" pass "" \
+    "policy 'arch_preset(recommended)' && $add_loop" "$audio_loop"
+check "file loops: at FAIL" build "" \
+    'policy "arch_policy(GLOBAL NO_FILE_LOOPS FAIL)" && '"$add_loop" "error: $audio_loop"
+accept_loop='mkdir -p conf &&
+    echo "no-file-loops | audio | audio.c, mix.c | they are one thing" > conf/architecture_accepted.txt'
+check "file loops: an accepted one" pass "" \
+    "$no_loops && $add_loop && $accept_loop" "!files that use each other"
+check "file loops: one that has grown since it was accepted" pass "" \
+    "$no_loops && $add_loop && $accept_loop"' &&
+     printf "%s\n" "int audio_mix(int, int);" "int mix_more(int x);" \
+         "int mix_more(int x) { return audio_mix(x, x); }" > audio/src/more.c &&
+     printf "%s\n" "int mix_more(int x);" "int mix_most(int x);" \
+         "int mix_most(int x) { return mix_more(x); }" >> audio/src/mix.c &&
+     replace CMakeLists.txt "audio/src/mix.c" "audio/src/mix.c audio/src/more.c"' \
+    "audio has 3 files that use each other in a loop"
+check "file loops: one of each subsystem" pass "" \
+    "$no_loops && $add_loop && $add_cpp_loop && $loops" \
+    "$audio_loop" "panel has 2 files" "loops: 2"
+# NO_LOOPS reports this one, so NO_FILE_LOOPS doesn't.
+check "file loops: between two subsystems" pass "" \
+    'policy "arch_policy(GLOBAL NO_FILE_LOOPS WARN)
+arch_policy(GLOBAL NO_LOOPS WARN BECAUSE x)" &&
+     replace CMakeLists.txt "DEPENDS wire)" "DEPENDS wire card)" &&
+     printf "%s\n" "#include \"kit/card.h\"" "int audio_back(void);" \
+         "int audio_back(void) { return card_start(); }" >> audio/src/audio.c' \
+    "depend on each other in a loop" "!no-file-loops"
+# Gives the project a program of two files that use each other.
+tool_loop='mkdir tool &&
+    printf "%s\n" "int other(int x);" "int again(int x) { return x; }" \
+        "int main(void) { return other(1); }" > tool/main.c &&
+    printf "%s\n" "int again(int x);" "int other(int x) { return again(x); }" > tool/other.c &&
+    echo "add_executable(tool tool/main.c tool/other.c)" >> CMakeLists.txt'
+tool_has="tool has 2 files that use each other in a loop: main.c uses other.c, other.c uses main.c"
+check "file loops: outside the subsystems" pass "" "$no_loops && $tool_loop && $loops" \
+    "$tool_has" "loops: 1"
+check "file loops: between two libraries outside the subsystems" pass "" \
+    "$no_loops"' && mkdir first second &&
+     printf "%s\n" "int second_one(void);" "int first_one(void) { return second_one(); }" \
+         "int first_two(void) { return 1; }" > first/a.c &&
+     printf "%s\n" "int first_two(void);" "int second_one(void) { return first_two(); }" > second/b.c &&
+     printf "%s\n" "add_library(first first/a.c)" "add_library(second second/b.c)" \
+         "target_link_libraries(first PRIVATE second)" \
+         "target_link_libraries(second PRIVATE first)" >> CMakeLists.txt' \
+    "first has 2 files that use each other in a loop: a.c uses b.c, b.c uses a.c"
+check "file loops: without any subsystem" pass "" \
+    'rm -rf app audio card panel rates vendor wire &&
+     printf "%s\n" "cmake_minimum_required(VERSION 3.24)" "project(loops LANGUAGES C)" \
+         "list(APPEND CMAKE_MODULE_PATH \"\${CMAKEITSO_DIR}\")" "include(architecture)" \
+         "arch_policy(GLOBAL NO_FILE_LOOPS WARN)" > CMakeLists.txt && '"$tool_loop" "$tool_has"
+# Another target that compiles a source of a subsystem doesn't stand in for the subsystem.
+check "file loops: a source that another target compiles as well" pass "" \
+    "$no_loops && $add_loop"' &&
+     echo "int copy_own(void); int copy_own(void) { return 0; }" > own.c &&
+     printf "%s\n" "add_library(zcopy STATIC own.c audio/src/audio.c audio/src/mix.c)" \
+         "target_include_directories(zcopy PRIVATE audio/include wire/include wire/src)" \
+         "add_dependencies(audio zcopy)" >> CMakeLists.txt &&
+     '"$loops" "$audio_loop" "loops: 1"
+
 # ---- Policies for paths ------------------------------------------------------
 
 # Writes a library in a directory that breaks every rule that PATHS can have. The names
@@ -1935,6 +2037,7 @@ int for_circle_NS(int x);
 EOF
     sed "s/NS/$1/g" > "$1/bad_$1.cpp" <<'EOF'
 #include "../NS/bad_NS.h"
+#include "use_NS.h"
 namespace NS {
 int shared_NS;
 int calls_NS() {
@@ -2000,6 +2103,8 @@ int add_NS(const int *values, int count) {
 }
 }
 EOF
+    # With the #include in the source above, the two use each other.
+    echo "#pragma once" > "$1/use_$1.h"
     echo "add_library($1 $1/bad_$1.cpp $1/use_$1.cpp)" >> CMakeLists.txt
 }
 # <rule>, and what it is with: a number, patterns or nothing.
@@ -2010,7 +2115,8 @@ every_rule=(
     "HIDDEN_STATE" "RAW_OWNERSHIP" "UNDOCUMENTED_POINTER" "COULD_BE_PRIVATE"
     "ONLY_USED_BY_ONE_CLASS" "BOOLEAN_PARAMETER" "SWAPPABLE_PARAMETERS"
     "SINGLE_IMPLEMENTATION" "ERROR_STYLE THROWS NOTHING" "MAX_COPIED_LINES 3"
-    "REPEATED_DEFINITION" "FILE_NAMES good_*" "SOURCE_PATHS src/*" "PARENT_INCLUDE")
+    "REPEATED_DEFINITION" "FILE_NAMES good_*" "SOURCE_PATHS src/*" "PARENT_INCLUDE"
+    "NO_FILE_LOOPS")
 # Writes the policies for here/ and there/: each rule at the first level for all of the
 # project, and at the second for there/.
 both_policies() {

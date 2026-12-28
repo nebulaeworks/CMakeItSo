@@ -161,9 +161,9 @@ also tests and programs that aren't part of any subsystem:
 `MAX_CLASS_FIELDS`, `MAX_CLASS_LINES`, `MAX_CLASS_METHODS`, `MAX_COPIED_LINES`,
 `MAX_FUNCTION_COMPLEXITY`, `MAX_FUNCTION_LINES`, `MAX_FUNCTION_NESTING`,
 `MAX_FUNCTION_PARAMETERS`, `MAX_INHERITANCE_DEPTH`, `MAX_ROUTING_COMPLEXITY`,
-`ONLY_USED_BY_ONE_CLASS`, `PARENT_INCLUDE`, `RAW_OWNERSHIP`, `REPEATED_DEFINITION`,
-`SINGLE_IMPLEMENTATION`, `SOURCE_PATHS`, `SWAPPABLE_PARAMETERS`, `UNDOCUMENTED_POINTER`,
-`WRITABLE_GLOBAL`
+`NO_FILE_LOOPS`, `ONLY_USED_BY_ONE_CLASS`, `PARENT_INCLUDE`, `RAW_OWNERSHIP`,
+`REPEATED_DEFINITION`, `SINGLE_IMPLEMENTATION`, `SOURCE_PATHS`, `SWAPPABLE_PARAMETERS`,
+`UNDOCUMENTED_POINTER`, `WRITABLE_GLOBAL`
 
 The other rules need a boundary, so they only say something about subsystems. A policy for
 a `SUBSYSTEM` or a `GROUP` replaces the `GLOBAL` one there, and changes nothing outside.
@@ -202,6 +202,7 @@ arch_policy(PATHS test/* MAX_FUNCTION_LINES OFF BECAUSE "a test is one long scen
 | `PARENT_INCLUDE`         | C/C++ | FAIL   |        |         | Including anything by a path with `..`, or a whole path              |
 | `UNOWNED_HEADER`         | C/C++ | WARN   |        |         | A header next to those of several subsystems that none of them lists |
 | `NO_LOOPS`               | C/C++ | FAIL   |        |         | Subsystems that depend on each other in a loop                       |
+| `NO_FILE_LOOPS`          | C/C++ |        | WARN   | objdump | Source files that use each other in a loop                           |
 | `CALL_WITHOUT_HEADER`    | C/C++ | FAIL   |        | objdump | Declaring something of another subsystem by hand                     |
 | `SELF_CONTAINED_HEADERS` | C/C++ | FAIL   |        |         | A header that doesn't compile on its own                             |
 | `HEADERS_COMPILE_AS_CXX` | C     |        |        |         | A C header that doesn't compile as C++                               |
@@ -209,6 +210,16 @@ arch_policy(PATHS test/* MAX_FUNCTION_LINES OFF BECAUSE "a test is one long scen
 | `LINKS_ALONE`            | C/C++ |        | WARN   |         | A subsystem that doesn't link with only what it depends on           |
 | `EXPOSED_LIBRARY`        | C/C++ |        | INFO   |         | A library in `DEPENDS`, so that all users need it too                |
 | `MAX_DEPENDENCIES`       | C/C++ |        |        |         | Depending on too many others                                         |
+
+`NO_FILE_LOOPS` is about files within a part: a loop through several subsystems is what
+`NO_LOOPS` reports.
+
+- A source and the header of the same name count as one file, if their paths only differ
+  after `/src/` or `/include/`.
+- Which file uses which comes from the symbols in C, and from the `#include` lines in C++.
+- With it, or any other policy, `check quick` and `check full` from `add_static_analysis()`
+  leave out their own search for loops, and the highest metrics. Declare the policies
+  before `add_static_analysis()`.
 
 `OWN_NAMESPACE` expects `{library}::{subsystem}`, or `{subsystem}` without a library, unless a
 policy has another pattern. That makes the subsystems of a library siblings. Code in

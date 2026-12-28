@@ -198,6 +198,34 @@ quick "files that form a loop, in C++" findings \
      printf "%s\n" "#include \"right.hpp\"" > src/right.cpp' \
     "2 files depend on each other in a loop: left, right [dependency-loop]"
 
+# Architecture policies look for loops and measure the functions themselves.
+architecture='replace CMakeLists.txt "include(sanitizers)" "include(sanitizers)
+include(architecture)
+arch_preset(recommended)"'
+show_report='afterwards() { cat build/static-analysis/*-report.txt
+    [[ -e build/static-analysis/metrics/src/scale.c.txt || -e build/static-analysis/dependencies.txt ]] ||
+        echo "nothing measured"; }'
+quick "architecture policies, so no loops or highest metrics" pass \
+    "$architecture && $loop_in_c && $show_report" \
+    "No findings" "nothing measured" "!dependency-loop" "!Highest:"
+full "architecture policies, so no loops or highest metrics" pass \
+    "$architecture && $loop_in_c && $show_report" \
+    "No findings" "nothing measured" "!dependency-loop" "!Highest:"
+quick "architecture policies keep the metrics target" pass \
+    "$architecture && $loop_in_c"' && afterwards() { cmake --build build --target metrics; }' \
+    "Cognitive complexity, highest first:" "Source files and what they use:" "src/one.c: two"
+# Including it alone turns nothing on.
+quick "architecture without policies" findings \
+    'replace CMakeLists.txt "include(sanitizers)" "include(sanitizers)
+include(architecture)" && '"$loop_in_c && $show_report" \
+    "[dependency-loop]" "Highest:"
+check "quick: architecture policies that aren't enforced" findings "-DARCHITECTURE_ENFORCE=OFF" \
+    "kind=quick && $architecture && $loop_in_c && $show_report" "[dependency-loop]" "Highest:"
+quick "architecture policies that come too late" findings \
+    'last CMakeLists.txt "include(architecture)
+arch_preset(recommended)" && '"$loop_in_c && $show_report" \
+    "architecture policies come after add_static_analysis()" "[dependency-loop]" "Highest:"
+
 quick "several findings of a kind" findings \
     'for i in 1 2 3; do last src/scale.c "
 int odd$i(int value);
@@ -507,6 +535,9 @@ with_subsystems() {
     shift 3
     check "policy: $name" "$expected" "" "$subsystems && $with_policies && policies $text" "$@"
 }
+quick "subsystems, so no loops or highest metrics" pass \
+    "$subsystems && $loop_in_c && $show_report" \
+    "nothing measured" "!dependency-loop" "!Highest:"
 with_subsystems "an unknown group" configure "'behaviour_policy(GROUP silent LEAK FAIL)'" \
     "behaviour_policy(GROUP silent LEAK): there is no group called silent"
 with_subsystems "a group without subsystems" configure "'behaviour_policy(GROUP vendor LEAK FAIL)'" \
@@ -813,6 +844,8 @@ chosen "a rule that is only on for some files" findings "'behaviour_policy(PATHS
     "add_defects && $seen" "seen by <cppcheck-memleak>" "seen by <-Wanalyzer-malloc-leak>" \
     "!deallocret" "!bugprone-macro-parentheses"
 chosen "files that form a loop" findings "$preset" "$loop_in_c" "[dependency-loop]"
+chosen "files that form a loop, with architecture policies" pass "$preset" \
+    "$architecture && $loop_in_c" "No findings" "!dependency-loop"
 
 copies='last src/scale.c "
 void copy(char *to, const char *from);
