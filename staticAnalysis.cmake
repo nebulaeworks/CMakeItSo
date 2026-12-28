@@ -1,6 +1,7 @@
 include(styleEnforce)
 
 set(_ANALYSIS_RUNNER "${CMAKE_CURRENT_LIST_DIR}/staticAnalysisRun.cmake")
+set(_ANALYSIS_LOOP_FINDER "${CMAKE_CURRENT_LIST_DIR}/fileLoops.cmake")
 
 # Defines the targets so that they report REASON and exit non-zero.
 function(_add_static_analysis_stubs REASON)
@@ -95,9 +96,13 @@ endfunction()
 # Both checks end with the highest of each metric. To limit them, turn on
 # clang-tidy's readability-function-cognitive-complexity and
 # readability-function-size. The limits don't apply to FULL_SOURCE_DIRS, as a
-# test is often one long scenario. A project with subsystems has these limits
-# already (see add_subsystem() in architecture.cmake), and can give one function
-# a limit of its own there, so it is better to leave them out here.
+# test is often one long scenario.
+#
+# With architecture policies (see architecture.cmake), declared before
+# add_static_analysis(), neither check looks for loops or shows the highest of
+# the metrics. The policies limit the functions themselves, so it is better to
+# leave those limits out of clang-tidy's file, and NO_FILE_LOOPS finds the loops.
+# The metrics target works as before.
 #
 # Which files use which comes from the symbols in C, and from the #include
 # lines in C++, where a source and the header of the same name count as one
@@ -451,22 +456,42 @@ function(add_static_analysis)
                 -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
                 -P ${_ANALYSIS_RUNNER}
         DEPENDS ${CHECKED_FILES} ${COMPILED_RESULTS} "${_ANALYSIS_RUNNER}"
+                "${_ANALYSIS_LOOP_FINDER}"
         COMMENT "Checking ${ANALYSIS_SOURCE_DIRS} (dependencies)"
         VERBATIM)
-    list(APPEND SHARED_RESULTS "${RESULTS_DIR}/dependencies.txt")
 
     list(JOIN METRICS_RESULTS "\n" METRICS_LINES)
     file(WRITE "${RESULTS_DIR}/metrics-results.txt" "${METRICS_LINES}\n")
     set(METRICS_ARGS
         -DMETRICS_LIST=${RESULTS_DIR}/metrics-results.txt
-        -DDEPENDENCIES=${RESULTS_DIR}/dependencies.txt.table
-        -DSOURCE_DIR=${PROJECT_SOURCE_DIR})
+        -DDEPENDENCIES=${RESULTS_DIR}/dependencies.txt.table)
     add_custom_target(metrics
         COMMAND ${CMAKE_COMMAND} -DCHECK=print-metrics ${METRICS_ARGS}
+                -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
                 -P ${_ANALYSIS_RUNNER}
         DEPENDS ${METRICS_RESULTS} "${RESULTS_DIR}/dependencies.txt"
         COMMENT "Collecting the metrics"
         VERBATIM)
+
+    # Architecture policies look for loops of files and measure the functions themselves,
+    # so only the metrics target does then.
+    set(HAS_ARCHITECTURE FALSE)
+    if(PROJECT_IS_TOP_LEVEL)
+        if(COMMAND _arch_is_declared AND ARCHITECTURE_ENFORCE)
+            _arch_is_declared(HAS_ARCHITECTURE)
+        endif()
+        if(NOT HAS_ARCHITECTURE)
+            # For architecture.cmake to say so if they come later.
+            set_property(GLOBAL PROPERTY _ANALYSIS_LOOKS_FOR_LOOPS TRUE)
+        endif()
+    endif()
+    set(REPORT_METRICS_ARGS)
+    set(REPORT_METRICS_RESULTS)
+    if(NOT HAS_ARCHITECTURE)
+        list(APPEND SHARED_RESULTS "${RESULTS_DIR}/dependencies.txt")
+        set(REPORT_METRICS_ARGS ${METRICS_ARGS})
+        set(REPORT_METRICS_RESULTS ${METRICS_RESULTS})
+    endif()
 
     set(FIND_UNUSED_REVIEWS_quick OFF)
     set(FIND_UNUSED_REVIEWS_full ON)
@@ -490,11 +515,12 @@ function(add_static_analysis)
                     -DREVIEWED=${KEPT_FILE}
                     -DFIND_UNUSED_REVIEWS=${FIND_UNUSED_REVIEWS_${KIND}}
                     -DBUILD_DIR=${PROJECT_BINARY_DIR}
-                    ${METRICS_ARGS}
+                    ${REPORT_METRICS_ARGS}
+                    -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
                     ${REPORT_ARGS}
                     ${ONLY_HERE}
                     -P ${_ANALYSIS_RUNNER})
-        set(${KIND_UPPER}_RESULTS ${RESULTS} ${METRICS_RESULTS})
+        set(${KIND_UPPER}_RESULTS ${RESULTS} ${REPORT_METRICS_RESULTS})
     endforeach()
 
     add_custom_target(check-quick

@@ -77,6 +77,7 @@ set(_ARCH_CHECKER "${CMAKE_CURRENT_LIST_DIR}/architectureCheck.cmake")
 set(_ARCH_SYMBOL_CHECKER "${CMAKE_CURRENT_LIST_DIR}/architectureSymbols.cmake")
 set(_ARCH_FUNCTION_CHECKER "${CMAKE_CURRENT_LIST_DIR}/architectureFunctions.cmake")
 set(_ARCH_FILE_CHECKER "${CMAKE_CURRENT_LIST_DIR}/architectureFiles.cmake")
+set(_ARCH_LOOP_FINDER "${CMAKE_CURRENT_LIST_DIR}/fileLoops.cmake")
 set(_ARCH_PAGE_WRITER "${CMAKE_CURRENT_LIST_DIR}/architecturePage.cmake")
 include("${_ARCH_CHECKER}")
 
@@ -84,7 +85,8 @@ include("${_ARCH_CHECKER}")
 # one value apply to a subsystem with the value that is set most narrowly. The
 # others add up, as each names who may use what.
 set(_ARCH_VALUE_RULES UNDECLARED_DEPENDENCY PRIVATE_HEADER PARENT_INCLUDE UNOWNED_HEADER
-    NO_LOOPS SELF_CONTAINED_HEADERS HEADERS_COMPILE_AS_CXX MAX_DEPENDENCIES NEW_DEPENDENCY
+    NO_LOOPS NO_FILE_LOOPS SELF_CONTAINED_HEADERS HEADERS_COMPILE_AS_CXX MAX_DEPENDENCIES
+    NEW_DEPENDENCY
     NEW_SUBSYSTEM CALL_WITHOUT_HEADER WRITABLE_GLOBAL HIDDEN_STATE LINKS_ALONE
     MAX_PUBLIC_FUNCTIONS MAX_API_DENSITY API_GROWTH UNUSED_API
     MAX_FUNCTION_LINES MAX_FUNCTION_COMPLEXITY MAX_FUNCTION_NESTING MAX_FUNCTION_PARAMETERS
@@ -118,12 +120,13 @@ set(_ARCH_CLASS_RULES ${_ARCH_FUNCTION_RULES} MAX_CLASS_LINES MAX_CLASS_METHODS
 set(_ARCH_PROJECT_RULES NEW_DEPENDENCY NEW_SUBSYSTEM CALL_WITHOUT_HEADER LINKS_ALONE
     MAX_PUBLIC_FUNCTIONS MAX_API_DENSITY API_GROWTH UNUSED_API ${_ARCH_CLASS_RULES}
     COULD_BE_PRIVATE ONLY_USED_BY_ONE_CLASS BELONGS_ELSEWHERE
-    MAX_COPIED_LINES REPEATED_DEFINITION UNDOCUMENTED_API ${_ARCH_PATTERN_RULES})
+    MAX_COPIED_LINES REPEATED_DEFINITION UNDOCUMENTED_API NO_FILE_LOOPS
+    ${_ARCH_PATTERN_RULES})
 # Which tool each needs: objdump, ctags for headers, clang-tidy, clang-query with ctags
 # for fields, calls, results and new, and ctags for types and namespaces. Those about
 # files need none, except for one that needs ctags. SWAPPABLE_PARAMETERS needs clang-tidy
 # and ctags, and ERROR_STYLE clang-query if it has THROWS.
-set(_ARCH_SYMBOL_RULES CALL_WITHOUT_HEADER WRITABLE_GLOBAL HIDDEN_STATE)
+set(_ARCH_SYMBOL_RULES CALL_WITHOUT_HEADER WRITABLE_GLOBAL HIDDEN_STATE NO_FILE_LOOPS)
 set(_ARCH_API_RULES MAX_PUBLIC_FUNCTIONS MAX_API_DENSITY API_GROWTH UNUSED_API
     UNDOCUMENTED_API PUBLIC_NAMES PUBLIC_CONSTANT_NAMES)
 set(_ARCH_FILE_RULES MAX_COPIED_LINES REPEATED_DEFINITION FILE_NAMES SOURCE_PATHS
@@ -146,7 +149,7 @@ set(_ARCH_ANYWHERE_RULES MAX_FUNCTION_LINES MAX_FUNCTION_COMPLEXITY MAX_ROUTING_
     MAX_CLASS_FIELDS MAX_INHERITANCE_DEPTH WRITABLE_GLOBAL HIDDEN_STATE RAW_OWNERSHIP
     UNDOCUMENTED_POINTER COULD_BE_PRIVATE ONLY_USED_BY_ONE_CLASS BOOLEAN_PARAMETER
     SWAPPABLE_PARAMETERS SINGLE_IMPLEMENTATION ERROR_STYLE MAX_COPIED_LINES
-    REPEATED_DEFINITION FILE_NAMES SOURCE_PATHS PARENT_INCLUDE)
+    REPEATED_DEFINITION FILE_NAMES SOURCE_PATHS PARENT_INCLUDE NO_FILE_LOOPS)
 
 # What add_subsystem() stands for without any policies, written as after a rule's name.
 set(_ARCH_DEFAULT_UNDECLARED_DEPENDENCY FAIL)
@@ -154,6 +157,7 @@ set(_ARCH_DEFAULT_PRIVATE_HEADER FAIL)
 set(_ARCH_DEFAULT_PARENT_INCLUDE FAIL)
 set(_ARCH_DEFAULT_UNOWNED_HEADER WARN)
 set(_ARCH_DEFAULT_NO_LOOPS FAIL)
+set(_ARCH_DEFAULT_NO_FILE_LOOPS OFF)
 set(_ARCH_DEFAULT_SELF_CONTAINED_HEADERS FAIL)
 set(_ARCH_DEFAULT_HEADERS_COMPILE_AS_CXX OFF)
 set(_ARCH_DEFAULT_MAX_DEPENDENCIES OFF)
@@ -197,7 +201,7 @@ set(_ARCH_PRESET_recommended
     HIDDEN_STATE=WARN LINKS_ALONE=WARN NEW_DEPENDENCY=WARN NEW_SUBSYSTEM=WARN
     UNDOCUMENTED_API=WARN MAX_COPIED_LINES=10=WARN MAX_PUBLIC_FUNCTIONS=15=WARN=25=FAIL
     MAX_ROUTING_COMPLEXITY=50%=WARN COULD_BE_PRIVATE=WARN IGNORABLE_RESULT=WARN
-    OWN_NAMESPACE=WARN RAW_OWNERSHIP=WARN
+    OWN_NAMESPACE=WARN RAW_OWNERSHIP=WARN NO_FILE_LOOPS=WARN
     REPEATED_DEFINITION=INFO UNUSED_API=INFO API_GROWTH=INFO EXPOSED_LIBRARY=INFO
     BOOLEAN_PARAMETER=INFO SINGLE_IMPLEMENTATION=INFO FOREIGN_WRITE=INFO
     ONLY_USED_BY_ONE_CLASS=INFO BELONGS_ELSEWHERE=INFO SWAPPABLE_PARAMETERS=INFO
@@ -233,7 +237,7 @@ foreach(_ARCH_NAME RUNNER CHECKER SEPARATOR TOOLS NOTES
         SYMBOL_RULES API_RULES STD_GROUPS FUNCTION_CHECKER FUNCTION_RULES CLASS_RULES
         CLANG_RULES FIELD_RULES CALL_RULES RESULT_RULES OWNER_RULES LEVEL_KEYS
         DEFAULT_HELPERS TYPE_RULES PATTERNS_IGNORABLE_RESULT PATTERNS_OWN_NAMESPACE
-        FILE_CHECKER FILE_RULES
+        FILE_CHECKER FILE_RULES LOOP_FINDER
         PATTERN_RULES PRESETS PRESET_recommended PAGE_WRITER)
     set(_ARCH_${_ARCH_NAME} "${_ARCH_${_ARCH_NAME}}" CACHE INTERNAL "")
 endforeach()
@@ -660,6 +664,12 @@ endfunction()
 #                              of one class do
 #   BELONGS_ELSEWHERE          a public or shared function that only one other subsystem
 #                              calls, though several depend on the one that has it
+#   NO_FILE_LOOPS              source files that use each other in a loop. A source and
+#                              the header of the same name count as one, if their paths
+#                              only differ after /src/ or /include/. C goes by the
+#                              symbols, and C++ by the #include lines. A loop through
+#                              several subsystems is what NO_LOOPS is about, so this
+#                              one leaves it out
 #   REPEATED_DEFINITION        a type or constant that another file in the subsystems
 #                              defines as well, with the same name and contents. So is a
 #                              type that has at least half of its fields in common, and
@@ -959,7 +969,8 @@ endfunction()
 #   FAIL  WRITABLE_GLOBAL, MAX_PUBLIC_FUNCTIONS 25
 #   WARN  HIDDEN_STATE, LINKS_ALONE, NEW_DEPENDENCY, NEW_SUBSYSTEM, UNDOCUMENTED_API,
 #         MAX_COPIED_LINES 10, MAX_PUBLIC_FUNCTIONS 15, MAX_ROUTING_COMPLEXITY 50%,
-#         COULD_BE_PRIVATE, IGNORABLE_RESULT, OWN_NAMESPACE, RAW_OWNERSHIP
+#         COULD_BE_PRIVATE, IGNORABLE_RESULT, OWN_NAMESPACE, RAW_OWNERSHIP,
+#         NO_FILE_LOOPS
 #   INFO  REPEATED_DEFINITION, UNUSED_API, API_GROWTH, EXPOSED_LIBRARY,
 #         BOOLEAN_PARAMETER, SINGLE_IMPLEMENTATION, FOREIGN_WRITE,
 #         ONLY_USED_BY_ONE_CLASS, BELONGS_ELSEWHERE, SWAPPABLE_PARAMETERS,
@@ -2137,6 +2148,7 @@ function(_arch_add_symbols OUT_VAR SETTINGS DIR)
                 -DSTAMP=${DIR}/symbols.stamp
                 -P ${_ARCH_SYMBOL_CHECKER}
         DEPENDS ${OBJECTS} "${SETTINGS}" "${_ARCH_SYMBOL_CHECKER}" "${_ARCH_RUNNER}"
+                "${_ARCH_LOOP_FINDER}"
         COMMENT "Checking the architecture (symbols)"
         VERBATIM)
     add_custom_target(architecture-symbols DEPENDS "${DIR}/symbols.stamp")
@@ -3066,6 +3078,24 @@ function(_arch_require_git)
     endif()
 endfunction()
 
+# Sets OUT_VAR to whether there is anything to enforce, as far as it has been declared.
+function(_arch_is_declared OUT_VAR)
+    _arch_get(COUNT POLICY_COUNT)
+    _arch_get(PRESET PRESET)
+    _arch_get(SUBSYSTEMS SUBSYSTEMS)
+    set(FOUND FALSE)
+    if(COUNT OR PRESET)
+        set(FOUND TRUE)
+    endif()
+    foreach(SUBSYSTEM IN LISTS SUBSYSTEMS)
+        _arch_get(IS_ENFORCED "ENFORCED_${SUBSYSTEM}")
+        if(IS_ENFORCED)
+            set(FOUND TRUE)
+        endif()
+    endforeach()
+    set(${OUT_VAR} ${FOUND} PARENT_SCOPE)
+endfunction()
+
 # Runs once the top-level project has been read.
 function(_arch_finish)
     _arch_get(SUBSYSTEMS SUBSYSTEMS)
@@ -3092,14 +3122,18 @@ function(_arch_finish)
     endforeach()
     # The check script and the hooks look at this first.
     set(DIR "${CMAKE_BINARY_DIR}/architecture")
-    _arch_get(PRESET PRESET)
-    if(NOT ENFORCED AND NOT COUNT AND NOT PRESET)
+    _arch_is_declared(IS_DECLARED)
+    if(NOT IS_DECLARED)
         file(REMOVE "${DIR}/state.txt")
         return()
     elseif(NOT ARCHITECTURE_ENFORCE)
         message(STATUS "Architecture policies are not enforced, as ARCHITECTURE_ENFORCE is off")
         _arch_write("${DIR}/state.txt" "off\n" IGNORED)
         return()
+    endif()
+    get_property(IS_TOO_LATE GLOBAL PROPERTY _ANALYSIS_LOOKS_FOR_LOOPS)
+    if(IS_TOO_LATE)
+        message(WARNING "The architecture policies come after add_static_analysis(), so check quick and check full still look for loops of files and measure the functions themselves. Move add_static_analysis() after them.")
     endif()
     _arch_require_git()
     _arch_write("${DIR}/state.txt" "on\n" IGNORED)
@@ -3261,9 +3295,11 @@ function(_arch_finish)
         endif()
         list(APPEND MEASURED "${TARGET}|${TARGET}")
         if("${RULE_PARENT_INCLUDE_LEVEL}${RULE_WRITABLE_GLOBAL_LEVEL}${RULE_HIDDEN_STATE_LEVEL}"
-           STREQUAL "OFFOFFOFF" AND NOT "PARENT_INCLUDE" IN_LIST PATH_RULES
+           STREQUAL "OFFOFFOFF" AND "${RULE_NO_FILE_LOOPS_LEVEL}" STREQUAL "OFF"
+           AND NOT "PARENT_INCLUDE" IN_LIST PATH_RULES
            AND NOT "WRITABLE_GLOBAL" IN_LIST PATH_RULES
-           AND NOT "HIDDEN_STATE" IN_LIST PATH_RULES)
+           AND NOT "HIDDEN_STATE" IN_LIST PATH_RULES
+           AND NOT "NO_FILE_LOOPS" IN_LIST PATH_RULES)
             continue()
         endif()
         _arch_write_wrapper_config("${DIR}" ${TARGET} "")
@@ -3343,8 +3379,11 @@ function(_arch_finish)
         if(CMAKE_OBJDUMP)
             set(WITH_SYMBOLS ${ENFORCED})
             if(NOT "${RULE_WRITABLE_GLOBAL_LEVEL}${RULE_HIDDEN_STATE_LEVEL}" STREQUAL "OFFOFF"
-               OR "WRITABLE_GLOBAL" IN_LIST PATH_RULES OR "HIDDEN_STATE" IN_LIST PATH_RULES)
-                # Only to report those whose objects can't be read.
+               OR NOT "${RULE_NO_FILE_LOOPS_LEVEL}" STREQUAL "OFF"
+               OR "WRITABLE_GLOBAL" IN_LIST PATH_RULES OR "HIDDEN_STATE" IN_LIST PATH_RULES
+               OR "NO_FILE_LOOPS" IN_LIST PATH_RULES)
+                # For the loops of their files, and to report those whose objects can't
+                # be read.
                 list(APPEND WITH_SYMBOLS ${BUILT_OUTSIDE})
             endif()
             _arch_add_symbols(SYMBOLS_TARGET "${SETTINGS}" "${DIR}" ${WITH_SYMBOLS})

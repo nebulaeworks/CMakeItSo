@@ -1033,11 +1033,17 @@ function(check_symbols)
     endif()
     check_state()
 
+    set(RECORD_FILE "${SYMBOLS_DIR}/${SUBSYSTEM}/${RECORD}.cmake")
     if(IS_OUTSIDE)
-        # Who uses what is only about subsystems.
-        set(NEEDS)
-        set(DEFINES)
-        set(OPENED)
+        # Another target can compile a file of a subsystem too. What that file uses is
+        # for the subsystem to say.
+        classify(OWNER IGNORED "${COMPILED_SOURCE}")
+        if(NOT OWNER IN_LIST OUTSIDE)
+            file(REMOVE "${RECORD_FILE}")
+            return()
+        endif()
+        # The one that has the file, whichever target compiled it.
+        set(SUBSYSTEM "${OWNER}")
     endif()
     set(CODE "list(APPEND FILES [=====[${COMPILED_SOURCE}]=====])\n")
     set(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
@@ -1047,7 +1053,7 @@ function(check_symbols)
         string(APPEND CODE
             "set([=====[${KEY}_${COMPILED_SOURCE}]=====] [======[${${KEY}}]======])\n")
     endforeach()
-    file(WRITE "${SYMBOLS_DIR}/${SUBSYSTEM}/${RECORD}.cmake" "${CODE}")
+    file(WRITE "${RECORD_FILE}" "${CODE}")
 endfunction()
 
 # Adds the finding that CHECKED_HEADER doesn't compile, with what the compiler
