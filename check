@@ -507,11 +507,18 @@ fi
 if [ "$findings" -gt 0 ]; then
     plural=s
     [ "$findings" -eq 1 ] && plural=
-    cat <<EOF
-$findings finding$plural. Full report: ${report#"$PWD"/}
-Fix findings in the code. If one is wrong, add it to $reviewed with the reason:
-  <path> | <check> | <the line of code>
-EOF
+    echo "$findings finding$plural. Full report: ${report#"$PWD"/}"
+    # With behaviour policies, findings are accepted rather than reviewed.
+    case $reviewed in
+    *behaviour_accepted.txt)
+        echo "Fix findings in the code. A warning that is right to keep goes in $reviewed, with the reason:"
+        echo "  <rule> | <path> | <reason> | <the line of code>"
+        ;;
+    *)
+        echo "Fix findings in the code. If one is wrong, add it to $reviewed with the reason:"
+        echo "  <path> | <check> | <the line of code>"
+        ;;
+    esac
 elif [ $status -eq 0 ]; then
     echo "No findings"
 fi

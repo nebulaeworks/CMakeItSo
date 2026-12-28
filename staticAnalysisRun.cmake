@@ -535,8 +535,12 @@ function(find_own_place OUT_VAR TEXT)
     endforeach()
 endfunction()
 
-# Reads the reviewed findings into REVIEWED_<n>_{PATH,CHECK,CODE,LINE}, and
-# their number into REVIEWED_COUNT. Entries that can't be read go to ERRORS.
+# Reads the findings that are kept into REVIEWED_<n>_{PATH,CHECK,CODE,LINE}, and their
+# number into REVIEWED_COUNT. Without behaviour policies they are reviewed findings, as
+# <path> | <check> | <the line of code>. With them they are accepted findings, as
+# <rule> | <path> | <reason> | <the line of code>, where the code comes last as it can
+# contain |, and the rule can be the name of a check. Entries that can't be read go to
+# ERRORS.
 macro(read_reviewed)
     set(REVIEWED_COUNT 0)
     set(TEXT "")
@@ -550,15 +554,47 @@ macro(read_reviewed)
         if(LINE MATCHES "^[ \t\r]*(#|$)")
             continue()
         endif()
-        if(LINE MATCHES "^([^|]*[^| \t][^|]*)\\|([^|]*[^| \t][^|]*)\\|(.*[^ \t\r].*)$")
-            string(STRIP "${CMAKE_MATCH_1}" REVIEWED_${REVIEWED_COUNT}_PATH)
-            string(STRIP "${CMAKE_MATCH_2}" REVIEWED_${REVIEWED_COUNT}_CHECK)
-            string(STRIP "${CMAKE_MATCH_3}" REVIEWED_${REVIEWED_COUNT}_CODE)
+        set(ENTRY_PATH "")
+        set(ENTRY_CHECK "")
+        set(ENTRY_CODE "")
+        if(BEHAVIOUR)
+            set(ENTRY_REASON "")
+            if(LINE MATCHES "^([^|]*)\\|([^|]*)\\|([^|]*)\\|(.*)$")
+                string(STRIP "${CMAKE_MATCH_1}" ENTRY_CHECK)
+                string(STRIP "${CMAKE_MATCH_2}" ENTRY_PATH)
+                string(STRIP "${CMAKE_MATCH_3}" ENTRY_REASON)
+                string(STRIP "${CMAKE_MATCH_4}" ENTRY_CODE)
+                behaviour_normalise_check(ENTRY_CHECK "" "${ENTRY_CHECK}")
+            endif()
+            # A finding suggests a line with <why ...> in it.
+            if("${ENTRY_REASON}" MATCHES "^(<.*>)?$")
+                set(ENTRY_CODE "")
+            endif()
+        elseif(LINE MATCHES "^([^|]*[^| \t][^|]*)\\|([^|]*[^| \t][^|]*)\\|(.*[^ \t\r].*)$")
+            string(STRIP "${CMAKE_MATCH_1}" ENTRY_PATH)
+            string(STRIP "${CMAKE_MATCH_2}" ENTRY_CHECK)
+            string(STRIP "${CMAKE_MATCH_3}" ENTRY_CODE)
+        endif()
+        if(NOT "${ENTRY_PATH}" STREQUAL "" AND NOT "${ENTRY_CHECK}" STREQUAL ""
+           AND NOT "${ENTRY_CODE}" STREQUAL "")
+            set(REVIEWED_${REVIEWED_COUNT}_PATH "${ENTRY_PATH}")
+            set(REVIEWED_${REVIEWED_COUNT}_CHECK "${ENTRY_CHECK}")
+            set(REVIEWED_${REVIEWED_COUNT}_CODE "${ENTRY_CODE}")
             set(REVIEWED_${REVIEWED_COUNT}_LINE ${LINE_NUMBER})
             set(REVIEWED_${REVIEWED_COUNT}_USED FALSE)
+            set(REVIEWED_${REVIEWED_COUNT}_REFUSED FALSE)
             math(EXPR REVIEWED_COUNT "${REVIEWED_COUNT} + 1")
         else()
-            set(ENTRY_FINDING "${REVIEWED_NAME}:${LINE_NUMBER}: error: expected <path> | <check> | <the line of code> [reviewed]\n")
+            if(BEHAVIOUR)
+                _arch_format(ENTRY_FINDING FAIL "${REVIEWED_NAME}:${LINE_NUMBER}"
+                    "this has to be <rule> | <path> | <reason> | <the line of code>, with a reason"
+                    accepted "" ""
+                    "a warning that is accepted without a reason is just ignored."
+                    "Fix what the warning is about, and remove this line."
+                    "Write down why it is right in this case.")
+            else()
+                set(ENTRY_FINDING "${REVIEWED_NAME}:${LINE_NUMBER}: error: expected <path> | <check> | <the line of code> [reviewed]\n")
+            endif()
             string(APPEND FINDINGS "${ENTRY_FINDING}")
             string(APPEND ERRORS "${ENTRY_FINDING}")
             math(EXPR COUNT "${COUNT} + 1")
@@ -568,15 +604,30 @@ endmacro()
 
 # Puts line NUMBER of FILE in OUT_VAR, without the spaces around it.
 function(code_at OUT_VAR FILE NUMBER)
-    set(CODE "")
     set(TEXT "")
     if(EXISTS "${SOURCE_DIR}/${FILE}")
         file(READ "${SOURCE_DIR}/${FILE}" TEXT)
     endif()
-    while(NUMBER GREATER 0)
-        take_line(TEXT CODE)
-        math(EXPR NUMBER "${NUMBER} - 1")
-    endwhile()
+    # Every warning needs its line, and cutting off one line after another takes long in
+    # a large file, so the lines are made a list. What a list would split or join on
+    # stands aside meanwhile.
+    set(NUMBER_OF_STAND_IN 1)
+    foreach(CHARACTER "\\" ";" "[" "]")
+        string(ASCII ${NUMBER_OF_STAND_IN} STAND_IN_${NUMBER_OF_STAND_IN})
+        string(REPLACE "${CHARACTER}" "${STAND_IN_${NUMBER_OF_STAND_IN}}" TEXT "${TEXT}")
+        math(EXPR NUMBER_OF_STAND_IN "${NUMBER_OF_STAND_IN} + 1")
+    endforeach()
+    string(REPLACE "\n" ";" TEXT "${TEXT}")
+    set(CODE "")
+    list(LENGTH TEXT COUNT)
+    if(NUMBER GREATER 0 AND NOT NUMBER GREATER COUNT)
+        math(EXPR INDEX "${NUMBER} - 1")
+        list(GET TEXT ${INDEX} CODE)
+    endif()
+    string(REPLACE "${STAND_IN_1}" "\\" CODE "${CODE}")
+    string(REPLACE "${STAND_IN_2}" ";" CODE "${CODE}")
+    string(REPLACE "${STAND_IN_3}" "[" CODE "${CODE}")
+    string(REPLACE "${STAND_IN_4}" "]" CODE "${CODE}")
     string(STRIP "${CODE}" CODE)
     set(${OUT_VAR} "${CODE}" PARENT_SCOPE)
 endfunction()
@@ -597,19 +648,23 @@ function(path_matches OUT_VAR PATH WANTED)
     endif()
 endfunction()
 
-# Sets IS_REVIEWED to whether the finding at PLACE has been reviewed, and marks
-# the entries that say so as used. MESSAGE ends with the check's name, or
+# Sets IS_REVIEWED to whether the finding at PLACE, which has no level, is one that is
+# kept, and marks the entry that says so as used. MESSAGE ends with the check's name, or
 # several with commas between them. What stops the code from being checked can't
 # be reviewed away: a tool that fails, or code that doesn't compile.
 macro(find_reviewed)
-    set(IS_REVIEWED FALSE)
     set(CHECK_NAMES)
     if(MESSAGE MATCHES "\\[([^][]+)\\]$")
         string(REPLACE "," ";" CHECK_NAMES "${CMAKE_MATCH_1}")
     endif()
     list(REMOVE_ITEM CHECK_NAMES tool-failed clang-diagnostic-error syntaxError)
-    # An entry can also have the name that a finding with a level is printed with.
-    list(APPEND CHECK_NAMES ${TAGS})
+    match_review()
+endmacro()
+
+# Sets IS_REVIEWED to whether an entry with one of CHECK_NAMES covers the line at PLACE,
+# and MATCHED_ENTRY to that entry, which is marked as used.
+macro(match_review)
+    set(IS_REVIEWED FALSE)
     string(REGEX MATCH "^(.*):([0-9]+)$" MATCHED_PLACE "${PLACE}")
     set(REVIEW_FILE "${CMAKE_MATCH_1}")
     set(REVIEW_LINE "${CMAKE_MATCH_2}")
@@ -630,6 +685,7 @@ macro(find_reviewed)
             endif()
             if(MATCHED)
                 set(IS_REVIEWED TRUE)
+                set(MATCHED_ENTRY ${INDEX})
                 set(REVIEWED_${INDEX}_USED TRUE)
                 set(REVIEWED_${INDEX}_AT ${REVIEW_LINE})
                 break()
@@ -639,12 +695,16 @@ macro(find_reviewed)
     endwhile()
 endmacro()
 
-# Reports the reviewed findings that no longer turn up.
+# Reports the entries for findings that no longer turn up.
 macro(find_unused_reviews)
+    set(ENTRY_TAG reviewed)
+    if(BEHAVIOUR)
+        set(ENTRY_TAG accepted)
+    endif()
     set(INDEX 0)
     while(INDEX LESS REVIEWED_COUNT)
         if(NOT REVIEWED_${INDEX}_USED)
-            set(ENTRY_FINDING "${REVIEWED_NAME}:${REVIEWED_${INDEX}_LINE}: warning: this entry no longer matches anything; remove or update it [reviewed]\n")
+            set(ENTRY_FINDING "${REVIEWED_NAME}:${REVIEWED_${INDEX}_LINE}: warning: this entry no longer matches anything; remove or update it [${ENTRY_TAG}]\n")
             string(APPEND FINDINGS "${ENTRY_FINDING}")
             string(APPEND REPORT_FINDINGS "${ENTRY_FINDING}")
             string(REPLACE " warning: " " " ENTRY_FINDING "${ENTRY_FINDING}")
@@ -719,9 +779,8 @@ macro(find_level)
     endif()
 endmacro()
 
-# Writes into the first line of a finding with a level that is reviewed or left out, and
-# so isn't merged with any other, the severity of its level, the names of its checks and
-# its rule.
+# Writes into the first line of a finding with a level that is left out, and so isn't
+# merged with any other, the severity of its level, the names of its checks and its rule.
 macro(apply_level)
     set(SEVERITY note)
     if("${FOUND_LEVEL}" STREQUAL "FAIL")
@@ -798,6 +857,9 @@ endmacro()
 
 # Writes one finding for each line in MERGED, in the form of _arch_format(). The report
 # file, in REPORT_FINDINGS or NOTES, also has all that the tools said below it.
+#
+# An entry can accept one that is at WARN, by its rule, or by the name of its check if
+# only one check has found it. One at WARN ends with that entry, short of a reason.
 macro(write_collected)
     foreach(ID IN LISTS MERGED)
         list(REMOVE_DUPLICATES MERGED_${ID}_TAGS)
@@ -820,9 +882,46 @@ macro(write_collected)
         string(REPLACE " [@]\n" " [${MERGED_${ID}_LABEL}]\n    Seen by: ${SEEN_BY}\n"
                BLOCK "${BLOCK}")
 
+        set(CHECK_NAMES "${MERGED_${ID}_LABEL}")
+        list(LENGTH MERGED_${ID}_TAGS TAG_COUNT)
+        if(TAG_COUNT EQUAL 1)
+            list(APPEND CHECK_NAMES ${MERGED_${ID}_TAGS})
+        endif()
+        set(PLACE "${MERGED_${ID}_PLACE}")
+        match_review()
+
         string(REGEX REPLACE "\n+$" "" SAID "${MERGED_${ID}_SAID}")
         string(REPLACE "\n" "\n      " SAID "${SAID}")
-        set(FULL "${BLOCK}    What the tools said:\n      ${SAID}\n")
+        set(SAID "    What the tools said:\n      ${SAID}\n")
+        if(IS_REVIEWED AND "${MERGED_${ID}_LEVEL}" STREQUAL "WARN")
+            string(APPEND REVIEWED_FINDINGS "${BLOCK}${SAID}")
+            continue()
+        elseif(IS_REVIEWED AND "${MERGED_${ID}_LEVEL}" STREQUAL "FAIL"
+               AND NOT REVIEWED_${MATCHED_ENTRY}_REFUSED)
+            # Once for each entry, however many findings it is for.
+            set(REVIEWED_${MATCHED_ENTRY}_REFUSED TRUE)
+            _arch_format(ENTRY_FINDING FAIL
+                "${REVIEWED_NAME}:${REVIEWED_${MATCHED_ENTRY}_LINE}"
+                "${MERGED_${ID}_LABEL} is FAIL at ${PLACE}, which can't be accepted"
+                accepted "" ""
+                "a policy at FAIL has no exceptions."
+                "Fix what the finding is about, and remove this line."
+                "If it has to stay, change the policy with behaviour_policy(), and say why with BECAUSE.")
+            string(APPEND FINDINGS "${ENTRY_FINDING}")
+            string(APPEND REPORT_FINDINGS "${ENTRY_FINDING}")
+            string(APPEND ERRORS "${ENTRY_FINDING}")
+            math(EXPR COUNT "${COUNT} + 1")
+        elseif("${MERGED_${ID}_LEVEL}" STREQUAL "WARN")
+            string(REGEX REPLACE ":[0-9]+$" "" PLACE_FILE "${PLACE}")
+            string(REGEX REPLACE "^.*:" "" PLACE_LINE "${PLACE}")
+            code_at(PLACE_CODE "${PLACE_FILE}" ${PLACE_LINE})
+            if("${PLACE_CODE}" STREQUAL "")
+                set(PLACE_CODE "*")
+            endif()
+            string(APPEND BLOCK "    To keep it, add this to ${REVIEWED_NAME}, with the reason:\n"
+                "      ${MERGED_${ID}_LABEL} | ${PLACE_FILE} | <why it is right here> | ${PLACE_CODE}\n")
+        endif()
+        set(FULL "${BLOCK}${SAID}")
 
         if("${MERGED_${ID}_LEVEL}" STREQUAL "INFO")
             math(EXPR NOTE_COUNT "${NOTE_COUNT} + 1")
@@ -842,8 +941,9 @@ endmacro()
 
 # Adds FINDING to the report, and in short to ERRORS or WARNINGS, unless it
 # has been seen before, is off or has been reviewed. With behaviour policies, one that has
-# a level is collected instead. KEY is the finding without how its file came to be
-# included, which is all that differs when a header's finding is repeated.
+# a level is collected instead, and write_collected() sees whether it is accepted. KEY is
+# the finding without how its file came to be included, which is all that differs when a
+# header's finding is repeated.
 #
 # A warning about a dependency's code is left out only if it doesn't mention
 # the project's code. A bad argument to memcpy(), for one, is reported in the
@@ -883,18 +983,17 @@ macro(finish_finding)
             find_level()
         endif()
 
-        set(IS_REVIEWED FALSE)
-        if(NOT LEAVE_OUT AND NOT "${FOUND_LEVEL}" STREQUAL "OFF")
-            find_reviewed()
-        endif()
-        # What isn't merged has its level written into it. That is after the review,
-        # which goes by the names as the tool has them.
         set(HAS_LEVEL FALSE)
         if("${FOUND_LEVEL}" MATCHES "^(FAIL|WARN|INFO)$")
             set(HAS_LEVEL TRUE)
-            if(LEAVE_OUT OR IS_REVIEWED)
-                apply_level()
-            endif()
+        endif()
+        set(IS_REVIEWED FALSE)
+        if(NOT LEAVE_OUT AND NOT HAS_LEVEL AND NOT "${FOUND_LEVEL}" STREQUAL "OFF")
+            find_reviewed()
+        endif()
+        # What isn't merged has its level written into it.
+        if(LEAVE_OUT AND HAS_LEVEL)
+            apply_level()
         endif()
 
         if("${FOUND_LEVEL}" STREQUAL "OFF")
@@ -938,13 +1037,13 @@ endmacro()
 
 # Prints every finding once, then the highest of each metric, and fails if
 # there are any findings. The same goes to <REPORT>-report.txt, with what was
-# left out or reviewed, and the notes, of which only the number is printed. With
-# behaviour policies, it also has what the tools said for each finding.
+# left out, reviewed or accepted, and the notes, of which only the number is printed.
+# With behaviour policies, it also has what the tools said for each finding.
 #
 # <REPORT>-summary.txt is for the check script: the number of findings, with
-# /<number of notes> if there are any, the number of warnings left out, and where
-# reviewed findings go, then the findings with the errors first. Each takes one
-# line, or more if the others are indented.
+# /<number of notes> if there are any, the number of warnings left out, and the file
+# that reviewed or accepted findings go in, then the findings with the errors first.
+# Each takes one line, or more if the others are indented.
 # The script sets STATIC_ANALYSIS_QUIET, to have nothing printed and only real
 # failures fail.
 function(report)
@@ -1025,7 +1124,11 @@ function(report)
         string(APPEND REPORT_TEXT "\nNotes, as the behaviour policies have these at INFO:\n\n${NOTES}")
     endif()
     if(REVIEWED_FINDINGS)
-        string(APPEND REPORT_TEXT "\nReviewed, as ${REVIEWED_NAME} says:\n\n${REVIEWED_FINDINGS}")
+        set(KEPT Reviewed)
+        if(BEHAVIOUR)
+            set(KEPT Accepted)
+        endif()
+        string(APPEND REPORT_TEXT "\n${KEPT}, as ${REVIEWED_NAME} says:\n\n${REVIEWED_FINDINGS}")
     endif()
     if(LEFT_OUT_COUNT GREATER 0)
         string(APPEND REPORT_TEXT "\nLeft out, as they are about dependencies' code:\n\n${LEFT_OUT}")
@@ -1046,7 +1149,11 @@ function(report)
         if(MERGED)
             message(NOTICE "What the tools said is in ${REPORT}-report.txt")
         endif()
-        message(NOTICE "Fix findings in the code. If one is wrong, add it to ${REVIEWED_NAME} with the reason:\n  <path> | <check> | <the line of code>")
+        if(BEHAVIOUR)
+            message(NOTICE "Fix findings in the code. A warning that is right to keep goes in ${REVIEWED_NAME}, with the reason:\n  <rule> | <path> | <reason> | <the line of code>")
+        else()
+            message(NOTICE "Fix findings in the code. If one is wrong, add it to ${REVIEWED_NAME} with the reason:\n  <path> | <check> | <the line of code>")
+        endif()
         message(FATAL_ERROR "Findings: ${COUNT}")
     endif()
     message(NOTICE "No findings")

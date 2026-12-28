@@ -134,6 +134,17 @@ endfunction()
 #     entries that match nothing. A tool that fails and code that doesn't
 #     compile can't be excused.
 #
+#   behaviour_accepted.txt
+#                 with behaviour policies, this is read in place of reviewed.txt,
+#                 which may then have no entries. A finding at WARN prints the line
+#                 that accepts it, which needs a reason in place of the <...>:
+#
+#       <rule> | <path> | <reason> | <the line of code>
+#
+#     The rule is the name in brackets at the end of the finding, or that of its
+#     check if only one has found it. The reason can't contain |. The rest is as
+#     in reviewed.txt. A finding at FAIL can't be accepted.
+#
 # Call it after the targets are defined and add_sanitized_build_type() has
 # been called. It needs CMAKE_EXPORT_COMPILE_COMMANDS to be ON.
 function(add_static_analysis)
@@ -165,6 +176,20 @@ function(add_static_analysis)
         if(TIDY_SETTINGS MATCHES "(^|[\n{,])[ \t]*[\"']?Checks[\"']?[ \t]*:")
             file(RELATIVE_PATH TIDY_NAME "${PROJECT_SOURCE_DIR}" "${CONFIG_DIR}/clang-tidy")
             message(FATAL_ERROR "${TIDY_NAME} has Checks, but the behaviour policies choose the checks. Turn a check on or off with behaviour_policy(GLOBAL CHECK <name> <level>), and keep only the options and HeaderFilterRegex in the file.")
+        endif()
+    endif()
+    # With policies, each finding that is kept needs a rule and a reason.
+    set(KEPT_FILE "${CONFIG_DIR}/reviewed.txt")
+    if(HAS_POLICIES)
+        set(KEPT_FILE "${CONFIG_DIR}/behaviour_accepted.txt")
+        if(EXISTS "${CONFIG_DIR}/reviewed.txt")
+            set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CONFIG_DIR}/reviewed.txt")
+            file(STRINGS "${CONFIG_DIR}/reviewed.txt" ENTRIES REGEX "^[ \t]*[^# \t\r]")
+            if(NOT "${ENTRIES}" STREQUAL "")
+                file(RELATIVE_PATH OLD_NAME "${PROJECT_SOURCE_DIR}" "${CONFIG_DIR}/reviewed.txt")
+                file(RELATIVE_PATH NEW_NAME "${PROJECT_SOURCE_DIR}" "${KEPT_FILE}")
+                message(FATAL_ERROR "${OLD_NAME} has entries, but with behaviour policies the accepted findings are in ${NEW_NAME}, as <rule> | <path> | <reason> | <the line of code>. To move them, remove them from ${OLD_NAME}, build the check-full target, and copy the line that each warning then prints to ${NEW_NAME}, with the reason.")
+            endif()
         endif()
     endif()
     if(HAS_POLICIES AND ANALYSIS_FLAWFINDER_DIRS)
@@ -394,7 +419,7 @@ function(add_static_analysis)
                     -DCHECK=report
                     -DRESULTS_LIST=${RESULTS_DIR}/${KIND}-results.txt
                     -DREPORT=${RESULTS_DIR}/${KIND}
-                    -DREVIEWED=${CONFIG_DIR}/reviewed.txt
+                    -DREVIEWED=${KEPT_FILE}
                     -DFIND_UNUSED_REVIEWS=${FIND_UNUSED_REVIEWS_${KIND}}
                     -DBUILD_DIR=${PROJECT_BINARY_DIR}
                     ${METRICS_ARGS}

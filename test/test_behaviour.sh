@@ -963,10 +963,9 @@ int lost(void) {
 }"'
 level "a name of Cppcheck has its prefix" findings "$preset" "$twice_set" \
     "Seen by: cppcheck-redundantAssignment Why:"
-for name in cppcheck-redundantAssignment redundantAssignment; do
-    level "a finding reviewed as $name" pass "$preset" \
-        "$twice_set && review 'src/scale.c | $name | value = 2;'" "No findings"
-done
+level "a finding accepted by the name of Cppcheck" pass "$preset" \
+    "$twice_set && last conf/behaviour_accepted.txt \
+        'cppcheck-redundantAssignment | src/scale.c | it is a test | value = 2;'" "No findings"
 level "a style check goes by its name" findings \
     "$preset 'behaviour_policy(GLOBAL CHECK readability-magic-numbers WARN)'" \
     'last src/scale.c "
@@ -1065,5 +1064,117 @@ level "a commit with a finding in a file that isn't staged" findings "$preset" \
     "$macro"' && last src/label.cpp "#define HALVED(x) x / 2" && '"$partly" \
     "these only stop the push: src/label.cpp:" "For this commit: src/scale.c:8: warning:" \
     "$named Why: it probably does something else than it seems to Instead: Write what is meant"
+
+# ---- Accepted findings -------------------------------------------------------
+
+# kept <name> <expected> <policies> <change> <patterns...>
+kept() {
+    local kind=quick name=$1 expected=$2 text=$3 change=$4
+    shift 4
+    check "accepted: $name" "$expected" "" "include_policies && policies $text && $change" "$@"
+}
+# The same, with check full.
+kept_full() {
+    local kind=full name=$1 expected=$2 text=$3 change=$4
+    shift 4
+    check "accepted: $name" "$expected" "" "include_policies && policies $text && $change" "$@"
+}
+accept() { last conf/behaviour_accepted.txt "$1"; }
+
+macro_line='#define DOUBLED(x) x * 2'
+accepted_macro="suspicious-code | src/scale.c | it is small | $macro_line"
+wrong_entry="conf/behaviour_accepted.txt:1: error: this has to be <rule> | <path> | <reason> | <the line of code>, with a reason [accepted]"
+unused="this entry no longer matches anything; remove or update it [accepted]"
+# Runs the check, gives a reason to each line that it suggests, and runs it again.
+keep_all='run_check() {
+    cmake/check "$kind" --all | sed -n "s/<why it is right here>/it is right here/p" \
+        >> conf/behaviour_accepted.txt
+    cmake/check "$kind" --all
+}'
+
+kept "the line that keeps a warning" findings "$preset" "$macro" \
+    "Why: it probably does something else than it seems to" \
+    "To keep it, add this to conf/behaviour_accepted.txt, with the reason: suspicious-code | src/scale.c | <why it is right here> | $macro_line" \
+    "A warning that is right to keep goes in conf/behaviour_accepted.txt, with the reason: <rule> | <path> | <reason> | <the line of code>" \
+    "!reviewed.txt"
+kept "the line, from the target" findings "$preset" \
+    "$macro"' && run_check() { cmake --build build --target check-quick || return 1; }' \
+    "suspicious-code | src/scale.c | <why it is right here> | $macro_line" \
+    "A warning that is right to keep goes in conf/behaviour_accepted.txt"
+kept "the suggested line, with a reason" pass "$preset" "$macro && $keep_all" "No findings"
+kept "a finding with a reason" pass "$preset" \
+    "$macro && accept '# It is small.
+$accepted_macro' && $show_report" \
+    "No findings" "Accepted, as conf/behaviour_accepted.txt says:" "warning: $unenclosed"
+# A | in the code, and what could make the lines be counted wrong.
+awkward='last src/scale.c "
+/* [ ; */
+#define BUMPED(a)                                                              \\
+    do {                                                                       \\
+        (a)++;                                                                 \\
+    } while (0)
+#define EITHER(a, b) a[0] || b;"'
+kept "code with a | in it" findings "$preset" "$awkward" \
+    "suspicious-code | src/scale.c | <why it is right here> | #define EITHER(a, b) a[0] || b;"
+kept "code with a | in it, accepted" pass "$preset" "$awkward && $keep_all" "No findings"
+kept "by the name of its only check" pass "$preset" \
+    "$macro && accept 'bugprone-macro-parentheses | src/scale.c | it is small | $macro_line'" \
+    "No findings"
+kept "for all files and lines" pass "$preset" \
+    "$macro && accept 'suspicious-code | src/* | they are small | *'" "No findings"
+kept "a finding without a rule, by its name" pass "$preset" \
+    'replace src/scale.c "int whole = 100" "int  whole = 100" &&
+     accept "clang-format | src/scale.c | it is lined up | *"' "No findings"
+kept "one entry is for one line" findings "$preset" \
+    "$macro && accept '$accepted_macro' && last src/scale.c '
+#undef DOUBLED
+$macro_line'" \
+    "src/scale.c:11: warning: $unenclosed" "1 finding."
+kept "a line that has changed" findings "$preset" \
+    "$macro && accept '$accepted_macro' && replace src/scale.c 'x * 2' 'x * 3'" \
+    "src/scale.c:8: warning: $unenclosed" "1 finding."
+
+kept "without a reason" findings "$preset" \
+    "$macro && accept 'suspicious-code | src/scale.c |  | $macro_line'" \
+    "$wrong_entry" "a warning that is accepted without a reason is just ignored." \
+    "src/scale.c:8: warning: $unenclosed" "2 findings."
+kept "with the suggested reason left in" findings "$preset" \
+    "$macro && accept 'suspicious-code | src/scale.c | <why it is right here> | $macro_line'" \
+    "$wrong_entry" "2 findings."
+kept "an entry of reviewed.txt" findings "$preset" \
+    "$macro && accept 'src/scale.c | bugprone-macro-parentheses | $macro_line'" \
+    "$wrong_entry" "2 findings."
+kept "a finding at FAIL" findings "$preset 'behaviour_policy(GLOBAL SUSPICIOUS_CODE FAIL)'" \
+    "$macro && accept '$accepted_macro'" \
+    "conf/behaviour_accepted.txt:1: error: suspicious-code is FAIL at src/scale.c:8, which can't be accepted [accepted]" \
+    "change the policy with behaviour_policy()" "src/scale.c:8: error: $unenclosed" \
+    "2 findings." "!To keep it"
+kept "an entry for two findings at FAIL" findings \
+    "$preset 'behaviour_policy(GLOBAL SUSPICIOUS_CODE FAIL)'" \
+    "$macros && accept 'suspicious-code | * | they are small | *'" "3 findings."
+
+kept_full "a finding of several checks" pass "$preset" \
+    "$freed && accept 'memory-error | src/scale.c | it is a test | return *value;'" \
+    "No findings" "!no longer matches"
+kept_full "not by one of several checks" findings "$preset" \
+    "$freed && accept 'cppcheck-deallocret | src/scale.c | it is a test | return *value;'" \
+    "warning: $freed_text" "conf/behaviour_accepted.txt:1: $unused" "2 findings."
+kept_full "a note is still counted" pass "'behaviour_policy(GLOBAL SUSPICIOUS_CODE INFO)'" \
+    "$macro && accept '$accepted_macro'" "1 note" "No findings"
+kept "not what matches nothing" pass "$preset" "accept '$accepted_macro'" "No findings"
+kept_full "what matches nothing" findings "$preset" \
+    "accept '# Old.
+$accepted_macro'" "conf/behaviour_accepted.txt:2: $unused" "1 finding."
+
+kept "a commit that adds a reason" pass "$preset" \
+    "$macro && accept '$accepted_macro' && $commit" \
+    "This commit adds reasons to conf/behaviour_accepted.txt: $accepted_macro" "committed: kept"
+
+kept "entries left in reviewed.txt" configure "$preset" \
+    "review '# Why.
+src/scale.c | bugprone-macro-parentheses | $macro_line'" \
+    "conf/reviewed.txt has entries, but with behaviour policies the accepted findings are in conf/behaviour_accepted.txt" \
+    "<rule> | <path> | <reason> | <the line of code>"
+kept "only comments left in reviewed.txt" pass "$preset" "review '# Why.'" "No findings"
 
 finish
