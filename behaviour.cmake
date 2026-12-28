@@ -25,7 +25,8 @@
 #
 # The report gives each finding the level that holds at the place that it is about, which
 # for a header is its own: FAIL makes it an error, WARN a warning and INFO a note, which
-# is only counted. What is OFF there is left out.
+# is only counted. What is OFF there is left out. What several checks say about one line,
+# for one rule, is one finding, with why it matters and what to do instead.
 #
 # The rules, and what behaviour_preset(recommended) sets them to:
 #
@@ -60,6 +61,69 @@ set(_BEHAVIOUR_PRESET_recommended
     MEMORY_ERROR=WARN UNINITIALISED=WARN LEAK=WARN BAD_ARITHMETIC=WARN
     LOSSY_CONVERSION=WARN MISSED_CASE=WARN IGNORED_FAILURE=WARN SUSPICIOUS_CODE=WARN
     MISSING_CONST=WARN WASTED_WORK=WARN NOT_PORTABLE=WARN SANITIZED_TESTS=FAIL)
+# What a finding of each rule says, unless the policy has BECAUSE or INSTEAD. STYLE is for
+# the checks that only CHECK can turn on. Only the report reads these.
+function(_behaviour_text RULE_NAME WHY INSTEAD)
+    set(_BEHAVIOUR_WHY_${RULE_NAME} "${WHY}" PARENT_SCOPE)
+    set(_BEHAVIOUR_INSTEAD_${RULE_NAME} "${INSTEAD}" PARENT_SCOPE)
+endfunction()
+_behaviour_text(MEMORY_ERROR
+    "memory that is gone or was never there makes the program fail at random"
+    "Check the pointer or index first, or have one owner decide when memory goes")
+_behaviour_text(UNINITIALISED
+    "the value is whatever was there before, so it differs between runs"
+    "Give it a value where it is declared")
+_behaviour_text(LEAK
+    "what is never given back runs out in the end"
+    "Give it back on every way out, or let an object own it")
+_behaviour_text(BAD_ARITHMETIC
+    "the result is undefined, so the compiler may do anything"
+    "Check the operands first, or use a type that is large enough")
+_behaviour_text(LOSSY_CONVERSION
+    "a value that doesn't fit is changed without a word"
+    "Use one type throughout, or check the range and then convert explicitly")
+_behaviour_text(MISSED_CASE
+    "a value that no one thought of does something that no one decided"
+    "Handle each case, and make the default an error")
+_behaviour_text(IGNORED_FAILURE
+    "the program goes on as if it had worked"
+    "Handle the failure, or pass it on to the caller")
+_behaviour_text(SUSPICIOUS_CODE
+    "it probably does something else than it seems to"
+    "Write what is meant")
+_behaviour_text(MISSING_CONST
+    "anyone can change it by mistake, and a reader has to check whether something does"
+    "Make it `const`, or `constexpr` if it is known when compiling")
+_behaviour_text(WASTED_WORK
+    "it does work that no one needs"
+    "Do what the tool suggests, if the code stays as clear")
+_behaviour_text(NOT_PORTABLE
+    "it can behave in another way on another platform"
+    "Use what the standard guarantees")
+_behaviour_text(UNSAFE_CALL
+    "the function can be misused in a way that attackers know"
+    "Use one that is told the size, or show that the input fits")
+_behaviour_text(FLOAT_EQUALITY
+    "rounding makes numbers differ that should be equal"
+    "Compare with a tolerance that suits the values")
+_behaviour_text(RECURSION
+    "how much stack it needs depends on the input"
+    "Use a loop, with a list of what is left to do")
+_behaviour_text(VARIABLE_ARRAY
+    "the stack can't be checked for room, so a large size crashes"
+    "Use an array of the largest size that is allowed, or have the caller pass it in")
+_behaviour_text(MAX_STACK_BYTES
+    "a stack that is too small overwrites other memory or crashes"
+    "Have the caller pass in the buffer")
+_behaviour_text(SANITIZED_TESTS
+    "the sanitizers only see what the tests run"
+    "Fix what the test shows. If there are no tests, write one")
+_behaviour_text(MIN_COVERAGE
+    "what no test runs, no one has seen working"
+    "Test the lines that are listed in the coverage report")
+_behaviour_text(STYLE
+    "the behaviour policies ask for this check"
+    "Do what the tool says")
 # What a policy has, besides its reason.
 set(_BEHAVIOUR_KEYS LEVEL LIMIT HARD_LEVEL HARD_LIMIT AT)
 # For _behaviour_finish(), which runs in the top directory.
@@ -193,6 +257,9 @@ endfunction()
 #            INFO  is only counted
 #            OFF   isn't checked
 #   <step>   BUILD, COMMIT or PUSH: from when on it is checked
+#
+# The findings that the policy holds for say why it matters with the text of BECAUSE, and
+# what to do with that of INSTEAD, where the policy has them.
 #
 # The two rules with a number can have two with a level each, such as 512 WARN
 # 1024 FAIL for MAX_STACK_BYTES, and 80 WARN 60 FAIL for MIN_COVERAGE.

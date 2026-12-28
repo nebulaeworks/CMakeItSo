@@ -2,7 +2,8 @@
 #
 # Runs check-quick or check-full (see staticAnalysis.cmake) or check-architecture
 # (see architecture.cmake) and prints only what needs attention, with one line for
-# each finding, or a few for the architecture. Also prints the metrics history.
+# each finding, or a few for the architecture and with behaviour policies. Also prints
+# the metrics history.
 #
 # Unlike the check-full target, `check full` tests the sanitized build even if
 # there are findings, so that neither hides the other's results.
