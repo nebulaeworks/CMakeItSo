@@ -1218,6 +1218,108 @@ stopped "the project's own -Werror, with the rule off" "" \
     "'behaviour_policy(GLOBAL SUSPICIOUS_CODE OFF)'" "$werror && $unused_in_c" \
     "src/scale.c:10: error: unused variable 'half' [-Werror=unused-variable]" "1 finding."
 
+# ---- In both languages -------------------------------------------------------
+
+# found <name> <expected> <args> <policies> <change> <patterns...>
+found() {
+    local kind=quick name=$1 expected=$2 with=$3 text=$4 change=$5
+    shift 5
+    check "checks: $name" "$expected" "$with" "include_policies && policies $text && $change" "$@"
+}
+warned() { echo "'behaviour_policy(GLOBAL $1 WARN)'"; }
+ignored_c='
+#include <stdio.h>
+void skip(FILE *from, char *to);
+void skip(FILE *from, char *to) { fread(to, 1, 8, from); }'
+ignored_cxx='
+#include <cstdio>
+void skip(std::FILE *from, char *to);
+void skip(std::FILE *from, char *to) { std::fread(to, 1, 8, from); }'
+recursive='
+int down(int at);
+int down(int at) { return at > 0 ? down(at - 1) : 0; }'
+sized='
+int first_of(int count);
+int first_of(int count) {
+    char buffer[count];
+    buffer[0] = 1;
+    return buffer[0];
+}'
+# frame <bytes> -- a function that takes a little more than that of the stack
+frame() {
+    printf '%s\n' "" "int deep(int at);" "int deep(int at) {" \
+        "    char buffer[$1] = {0};" "    buffer[at] = 1;" "    return buffer[0];" "}"
+}
+two_numbers="'behaviour_policy(GLOBAL MAX_STACK_BYTES 512 WARN 1024 FAIL)'"
+
+for compiler in gcc clang; do
+    with=""
+    # What says which number a stack is over.
+    over="is larger than "
+    end=""
+    if [[ $compiler == clang ]]; then
+        with=$clang_args
+        over="exceeds limit ("
+        end=")"
+    fi
+    for language in "C|src/scale.c" "C++|src/label.cpp"; do
+        IFS='|' read -r spoken file <<< "$language"
+        where="in $spoken, with $compiler"
+        ignored=$ignored_c
+        [[ $spoken == C++ ]] && ignored=$ignored_cxx
+        found "an ignored result, $where" findings "$with" "$(warned IGNORED_FAILURE)" \
+            "last $file '$ignored'" "[ignored-failure]" "cert-err33-c" "1 finding."
+        found "== on floats, $where" findings "$with" "$(warned FLOAT_EQUALITY)" \
+            "last $file '$floats'" "[float-equality]" "-Wfloat-equal" "1 finding."
+        found "recursion, $where" findings "$with" "$(warned RECURSION)" \
+            "last $file '$recursive'" "[recursion]" "1 finding."
+        found "an array of variable size, $where" findings "$with" "$(warned VARIABLE_ARRAY)" \
+            "last $file '$sized'" "[variable-array]" "1 finding."
+        found "a stack that fits, $where" pass "$with" "$two_numbers" \
+            "last $file '$(frame 100)'" "No findings"
+        found "a stack over the first number, $where" findings "$with" "$two_numbers" \
+            "last $file '$(frame 700)'" ": warning: " "${over}512$end" "[max-stack-bytes]" \
+            "1 finding."
+        found "a stack over the second number, $where" findings "$with" "$two_numbers" \
+            "last $file '$(frame 2000)'" ": error: " "${over}1024$end" "[max-stack-bytes]" \
+            "1 finding."
+    done
+    built "a stack over the first number only, with $compiler" "$with" "$two_numbers" \
+        "last src/label.cpp '$(frame 700)'"
+    stopped "a stack over the second number, in C++, with $compiler" "$with" "$two_numbers" \
+        "last src/label.cpp '$(frame 2000)'" "src/label.cpp:" "[max-stack-bytes]" "1 finding." \
+        "!could not finish"
+
+    # The build goes on with these, as only the checks have the warning.
+    werror_warned="$werror && last src/scale.c '$floats'"
+    found "a warning that only the checks have, under -Werror, with $compiler" findings \
+        "$with" "$(warned FLOAT_EQUALITY)" "$werror_warned" \
+        "src/scale.c:9: warning: " "[float-equality]" "1 finding." "!error:"
+    # -Wall has this one, so the project's -Werror stops the build at it.
+    found "a warning that the project's -Werror has, with $compiler" findings \
+        "$with" "$(warned UNINITIALISED)" "$werror && last src/scale.c '$unset_value'" \
+        "src/scale.c:11: error: " "[uninitialised]" "-Wuninitialized"
+done
+
+found "a number for some files" findings "" \
+    "'behaviour_policy(GLOBAL MAX_STACK_BYTES 4096 FAIL)' \
+     'behaviour_policy(PATHS src/label* MAX_STACK_BYTES 512 FAIL)'" \
+    "last src/scale.c '$(frame 2000)' && last src/label.cpp '$(frame 2000)'" \
+    "src/label.cpp:" "!src/scale.c:" "1 finding."
+found "a CHECK over the two numbers" findings "" \
+    "$two_numbers 'behaviour_policy(GLOBAL CHECK -Wframe-larger-than WARN BECAUSE \"a\")'" \
+    "last src/scale.c '$(frame 2000)'" ": warning: " "is larger than 512" "1 finding."
+found "warnings that the project has turned off" findings "" "$(warned FLOAT_EQUALITY)" \
+    'replace CMakeLists.txt "kit PRIVATE -Wall" "kit PRIVATE -w -Wall" && last src/scale.c "$floats"' \
+    "[float-equality]"
+found "C++ of FULL_SOURCE_DIRS" findings "" "$(warned FLOAT_EQUALITY)" \
+    'printf "%s\n" "$floats" > test/floats.cpp' "test/floats.cpp:3: warning: " "[float-equality]"
+found "C++ that doesn't compile, with nothing on" findings "" \
+    "'behaviour_policy(GLOBAL SANITIZED_TESTS FAIL)'" \
+    'last src/label.cpp "int wrong() { return valeu; }"' "src/label.cpp:" "valeu"
+check "checks: without policies, C++ isn't compiled" pass "" "kind=quick && $quick_results" \
+    "compiler/src/scale.c" "!compiler/src/label.cpp"
+
 # ---- What a finding is worth -------------------------------------------------
 
 # level <name> <expected> <policies> <change> <patterns...>
@@ -1288,8 +1390,8 @@ level "the strictest of the names of a finding" findings \
     'last src/label.cpp "
 int narrow(double value);
 int narrow(double value) { return value; }"' \
-    "error: narrowing conversion from 'double' to 'int'" \
-    "[lossy-conversion] Seen by: bugprone-narrowing-conversions, cppcoreguidelines-narrowing-conversions"
+    "error: conversion from 'double' to 'int' may change value" \
+    "[lossy-conversion] Seen by: -Wfloat-conversion, bugprone-narrowing-conversions, cppcoreguidelines-narrowing-conversions"
 twice_set='last src/scale.c "
 int lost(void);
 int lost(void) {
