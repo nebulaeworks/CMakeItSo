@@ -332,10 +332,11 @@ function(resolve_include PATH_VAR FILE MARK TEXT)
     endforeach()
 endfunction()
 
-# Sets OWNER_VAR to the subsystem that PATH belongs to, and KIND_VAR to public,
-# shared, private or source. A file that no subsystem lists belongs to the one
-# that has files in its directory, or the nearest one above it. If several have,
-# the owner is * instead. It is empty for files that are none of ours.
+# Sets OWNER_VAR to the subsystem, or the target in OUTSIDE, that PATH belongs to,
+# and KIND_VAR to public, shared, private or source. A file that none lists belongs
+# to the one that has files in its directory, or the nearest one above it. If
+# several subsystems have, the owner is * instead. It is empty for files that are
+# none of ours, such as what is in a submodule below a directory of a target.
 function(classify OWNER_VAR KIND_VAR PATH)
     set(OWNER "")
     set(KIND private)
@@ -352,9 +353,152 @@ function(classify OWNER_VAR KIND_VAR PATH)
             cmake_path(GET DIR PARENT_PATH DIR)
             set(OWNER "${DIR_OWNER_${DIR}}")
         endwhile()
+        if(NOT "${OWNER}" STREQUAL "" AND OWNER IN_LIST OUTSIDE)
+            set(DIR "${PATH}")
+            while(NOT "${DIR}" STREQUAL "${SOURCE_DIR}")
+                cmake_path(GET DIR PARENT_PATH DIR)
+                if(NOT "${DIR}" STREQUAL "${SOURCE_DIR}" AND EXISTS "${DIR}/.git")
+                    set(OWNER "")
+                    break()
+                endif()
+            endwhile()
+        endif()
     endif()
     set(${OWNER_VAR} "${OWNER}" PARENT_SCOPE)
     set(${KIND_VAR} "${KIND}" PARENT_SCOPE)
+endfunction()
+
+# ---- Policies for paths ------------------------------------------------------
+#
+# The pattern of a PATHS policy is relative to the project, and may end in *, which
+# also matches /. arch_policy() and behaviour_policy() both use these.
+
+# Stops if PATTERN can't be one. CALL is the policy that has it, and NEXT what comes
+# after it there.
+function(_arch_check_pattern CALL PATTERN NEXT)
+    if("${NEXT}" MATCHES "[*/]")
+        message(FATAL_ERROR "${CALL}: PATHS takes one pattern. Give ${NEXT} a policy of its own.")
+    elseif("${PATTERN}" MATCHES "[*].")
+        message(FATAL_ERROR "${CALL}: a pattern can only have * at its end")
+    elseif(IS_ABSOLUTE "${PATTERN}" OR "${PATTERN}" MATCHES "(^|/)[.][.](/|$)")
+        message(FATAL_ERROR "${CALL}: a pattern is relative to the project, and stays in it")
+    elseif("${PATTERN}" MATCHES "/$")
+        message(FATAL_ERROR "${CALL}: that is a directory, so write ${PATTERN}* for what is in it")
+    endif()
+endfunction()
+
+# Sets OUT_VAR to whether PATTERN matches PATH, which is relative to the project.
+function(_arch_path_covers OUT_VAR PATTERN PATH)
+    set(${OUT_VAR} FALSE PARENT_SCOPE)
+    if("${PATTERN}" MATCHES "^(.*)[*]$")
+        string(FIND "${PATH}" "${CMAKE_MATCH_1}" AT)
+        if(AT EQUAL 0)
+            set(${OUT_VAR} TRUE PARENT_SCOPE)
+        endif()
+    elseif("${PATTERN}" STREQUAL "${PATH}")
+        set(${OUT_VAR} TRUE PARENT_SCOPE)
+    endif()
+endfunction()
+
+# Sets OUT_VAR to the longest of the patterns after it, or to nothing if there are none.
+# A whole path is longer than the same text with * after it.
+function(_arch_find_longest OUT_VAR)
+    set(BEST "")
+    set(BEST_LENGTH -1)
+    foreach(PATTERN IN LISTS ARGN)
+        string(REGEX REPLACE "[*]$" "" TEXT "${PATTERN}")
+        string(LENGTH "${TEXT}" LENGTH)
+        math(EXPR LENGTH "2 * ${LENGTH}")
+        if("${TEXT}" STREQUAL "${PATTERN}")
+            math(EXPR LENGTH "${LENGTH} + 1")
+        endif()
+        if(LENGTH GREATER BEST_LENGTH)
+            set(BEST "${PATTERN}")
+            set(BEST_LENGTH ${LENGTH})
+        endif()
+    endforeach()
+    set(${OUT_VAR} "${BEST}" PARENT_SCOPE)
+endfunction()
+
+# Sets OUT_VAR to the owners of the files that PATTERN can match, with "-" for those of
+# no single one. OWNED_FILES and OWNED_DIRS are the files and directories that classify()
+# knows of.
+function(_arch_find_reach OUT_VAR PATTERN)
+    string(REGEX REPLACE "[*]$" "" START "${PATTERN}")
+    set(PLACES "${SOURCE_DIR}/${START}")
+    if(NOT "${START}" STREQUAL "${PATTERN}")
+        # Some file that starts like this, and what is further in.
+        set(PLACES "${SOURCE_DIR}/${START}x")
+        foreach(PLACE IN LISTS OWNED_DIRS OWNED_FILES)
+            cmake_path(RELATIVE_PATH PLACE BASE_DIRECTORY "${SOURCE_DIR}"
+                OUTPUT_VARIABLE RELATIVE)
+            if(PLACE IN_LIST OWNED_DIRS)
+                string(APPEND RELATIVE "/")
+                set(PLACE "${PLACE}/x")
+            endif()
+            _arch_path_covers(IS_MATCH "${PATTERN}" "${RELATIVE}")
+            if(IS_MATCH)
+                list(APPEND PLACES "${PLACE}")
+            endif()
+        endforeach()
+    endif()
+    set(FOUND)
+    foreach(PLACE IN LISTS PLACES)
+        classify(OWNER KIND "${PLACE}")
+        if("${OWNER}" MATCHES "^[*]?$")
+            set(OWNER -)
+        endif()
+        list(APPEND FOUND "${OWNER}")
+    endforeach()
+    list(REMOVE_DUPLICATES FOUND)
+    set(${OUT_VAR} "${FOUND}" PARENT_SCOPE)
+endfunction()
+
+# Sets OUT_VAR to the number of the PATHS policy about RULE that holds in FILE, or to
+# nothing. PATHS_FOR_<rule> are the numbers of those about it, and PATH_<n>_NAME are
+# their patterns.
+function(_arch_find_path_policy OUT_VAR RULE FILE)
+    set(${OUT_VAR} "" PARENT_SCOPE)
+    if("${PATHS_FOR_${RULE}}" STREQUAL "")
+        return()
+    endif()
+    if(IS_ABSOLUTE "${FILE}")
+        cmake_path(RELATIVE_PATH FILE BASE_DIRECTORY "${SOURCE_DIR}")
+    endif()
+    set(PATTERNS)
+    foreach(NUMBER IN LISTS "PATHS_FOR_${RULE}")
+        _arch_path_covers(IS_MATCH "${PATH_${NUMBER}_NAME}" "${FILE}")
+        if(IS_MATCH)
+            list(APPEND PATTERNS "${PATH_${NUMBER}_NAME}")
+            set("NUMBER_OF_${PATH_${NUMBER}_NAME}" ${NUMBER})
+        endif()
+    endforeach()
+    _arch_find_longest(PATTERN ${PATTERNS})
+    if(NOT "${PATTERN}" STREQUAL "")
+        set(${OUT_VAR} "${NUMBER_OF_${PATTERN}}" PARENT_SCOPE)
+    endif()
+endfunction()
+
+# Sets OUT_VAR to the start of the names of the variables of the policy about RULE that
+# holds in FILE. That is WIDE, the one for whoever owns the file, unless a PATHS policy
+# matches it, which is narrower.
+function(_arch_policy_in OUT_VAR WIDE RULE FILE)
+    set(${OUT_VAR} "${WIDE}" PARENT_SCOPE)
+    _arch_find_path_policy(NUMBER ${RULE} "${FILE}")
+    if("${NUMBER}" STREQUAL "")
+        return()
+    endif()
+    set(PREFIX "PATH_${NUMBER}_OVER_${WIDE}")
+    foreach(KEY LEVEL LIMIT HARD_LEVEL HARD_LIMIT HELPERS WHY INSTEAD CALL)
+        set(${PREFIX}_${KEY} "${PATH_${NUMBER}_${KEY}}" PARENT_SCOPE)
+    endforeach()
+    set(${PREFIX}_RULE ${RULE} PARENT_SCOPE)
+    set(IS_FINAL "${PATH_${NUMBER}_IS_FINAL}")
+    if("${${WIDE}_IS_FINAL}")
+        set(IS_FINAL TRUE)
+    endif()
+    set(${PREFIX}_IS_FINAL "${IS_FINAL}" PARENT_SCOPE)
+    set(${OUT_VAR} "${PREFIX}" PARENT_SCOPE)
 endfunction()
 
 # Sets OUT_VAR to whether the compiler gets to see that FILE includes TEXT. It
@@ -456,6 +600,10 @@ endfunction()
 # OWNER is whose the header is. What the build makes may use any path.
 function(check_include_path)
     cmake_path(IS_PREFIX BUILD_DIR "${FILE}" IN_BUILD)
+    # Any target outside subsystems may compile the files of another one.
+    if(IS_OUTSIDE AND FILE_OWNER IN_LIST OUTSIDE)
+        set(SUBSYSTEM "${FILE_OWNER}")
+    endif()
     if(IN_BUILD OR NOT "${FILE_OWNER}" STREQUAL "${SUBSYSTEM}"
        OR (NOT IS_ABSOLUTE "${TEXT}" AND NOT "${TEXT}" MATCHES "(^|[/\\])[.][.]([/\\]|$)"))
         return()
@@ -471,9 +619,24 @@ function(check_include_path)
         set(FIXES
             "Include a public header of ${OWNER} by its path from the include directory, with ${OWNER} in the DEPENDS of ${SUBSYSTEM}.")
     endif()
-    add_finding(RULE_PARENT_INCLUDE "${TEXT}"
+    set(WHY "such a path can lead to any file, whether or not ${SUBSYSTEM} says that it depends on it.")
+    if(IS_OUTSIDE)
+        set(WHY "such a path can lead to any file, whether or not ${SUBSYSTEM} links to what it is part of.")
+        if("${OWNER}" STREQUAL "${SUBSYSTEM}")
+            # The first one holds.
+        elseif("${OWNER}" MATCHES "^([*]?)$")
+            set(FIXES
+                "Move it to a directory of the project that ${SUBSYSTEM} includes from, and include it by its path from there."
+                "If it is from outside the project, give it a target with its include directory, link ${SUBSYSTEM} to that, and include it by its path from there.")
+        else()
+            set(FIXES
+                "Include a header of ${OWNER} by its path from the include directory, and link ${SUBSYSTEM} to ${OWNER}.")
+        endif()
+    endif()
+    _arch_policy_in(INCLUDE_POLICY RULE_PARENT_INCLUDE PARENT_INCLUDE "${FILE}")
+    add_finding(${INCLUDE_POLICY} "${TEXT}"
         "${FILE_NAME} includes ${TEXT}, which goes around the include directories"
-        "such a path can lead to any file, whether or not ${SUBSYSTEM} says that it depends on it."
+        "${WHY}"
         ${FIXES})
 endfunction()
 
@@ -613,8 +776,11 @@ function(check_includes)
             endif()
             classify(OWNER KIND "${PATH}")
             set(IS_OWN FALSE)
-            if("${OWNER}" STREQUAL "${SUBSYSTEM}")
+            if("${OWNER}" STREQUAL "${SUBSYSTEM}" OR (IS_OUTSIDE AND OWNER IN_LIST OUTSIDE))
                 set(IS_OWN TRUE)
+            elseif(NOT IS_OUTSIDE AND OWNER IN_LIST OUTSIDE)
+                # To a subsystem, it is like any file that no subsystem has.
+                set(OWNER "")
             endif()
 
             set(ONLY_CHECKS_HEADER FALSE)
@@ -627,7 +793,8 @@ function(check_includes)
 
             if(NOT ONLY_CHECKS_HEADER)
                 check_include_path()
-                if(NOT "${OWNER}" STREQUAL "")
+                # Outside subsystems, there are no boundaries.
+                if(NOT "${OWNER}" STREQUAL "" AND NOT IS_OUTSIDE)
                     check_owner()
                 endif()
                 if(ROW_COUNT GREATER 0)
@@ -763,7 +930,8 @@ endfunction()
 # Looks in TABLE for variables that can change. What compilers add themselves doesn't
 # count: names that start with __, tables of functions, and constants.
 function(check_state)
-    if("${RULE_WRITABLE_GLOBAL_LEVEL}${RULE_HIDDEN_STATE_LEVEL}" STREQUAL "OFFOFF")
+    if("${RULE_WRITABLE_GLOBAL_LEVEL}${RULE_HIDDEN_STATE_LEVEL}" STREQUAL "OFFOFF"
+       AND "${PATHS_FOR_WRITABLE_GLOBAL}${PATHS_FOR_HIDDEN_STATE}" STREQUAL "")
         return()
     endif()
     string(REGEX MATCHALL "\n[0-9a-f]+ [lgu !][w ][^\t\n]*\t[0-9a-f]+ [^\n]+" SYMBOLS "${TABLE}")
@@ -791,6 +959,16 @@ function(check_state)
             # From someone else's header, such as a variable in an inline function.
             continue()
         endif()
+        if(IS_OUTSIDE)
+            # Several targets can compile a file, so it counts for the one that has it.
+            # Subsystems report their own.
+            string(REGEX REPLACE ":[0-9]+$" "" DECLARED_IN "${PLACE}")
+            cmake_path(ABSOLUTE_PATH DECLARED_IN BASE_DIRECTORY "${SOURCE_DIR}" NORMALIZE)
+            classify(SUBSYSTEM IGNORED "${DECLARED_IN}")
+            if(NOT SUBSYSTEM IN_LIST OUTSIDE)
+                continue()
+            endif()
+        endif()
         # The line can start with something else, such as the function that it is in, and
         # use the variable after declaring it.
         string(REGEX MATCH "[^A-Za-z0-9_]${IDENTIFIER}[^A-Za-z0-9_]" WORD "${DECLARED}")
@@ -807,8 +985,10 @@ function(check_state)
            AND NOT "${DECLARED}" MATCHES "[*] *${IDENTIFIER}.$")
             continue()
         endif()
+        string(REGEX REPLACE ":[0-9]+$" "" DECLARED_IN "${PLACE}")
+        _arch_policy_in(HIDDEN_POLICY RULE_HIDDEN_STATE HIDDEN_STATE "${DECLARED_IN}")
         if("${BINDING}" STREQUAL "l" OR "${NAME}" MATCHES "[)][a-z& ]*::[A-Za-z0-9_]+$")
-            add_symbol_finding(RULE_HIDDEN_STATE "${PLACE}" "${IDENTIFIER}"
+            add_symbol_finding(${HIDDEN_POLICY} "${PLACE}" "${IDENTIFIER}"
                 "${SUBSYSTEM} keeps ${IDENTIFIER} between calls, so there can only be one of it"
                 "what a function does then depends on every earlier call, also those of other tests and threads."
                 "Make it const, if it never changes."
@@ -816,10 +996,11 @@ function(check_state)
                 "Accept it with the reason, if there really is only one, such as a device.")
         else()
             set(ONLY_ONE "Make it static, with functions that say what may be done with it, if there really is only one, such as a device.")
-            if(NOT "${RULE_HIDDEN_STATE_LEVEL}" STREQUAL "OFF")
+            if(NOT "${${HIDDEN_POLICY}_LEVEL}" STREQUAL "OFF")
                 string(APPEND ONLY_ONE " HIDDEN_STATE still reports that, so that the reason is written down.")
             endif()
-            add_symbol_finding(RULE_WRITABLE_GLOBAL "${PLACE}" "${IDENTIFIER}"
+            _arch_policy_in(GLOBAL_POLICY RULE_WRITABLE_GLOBAL WRITABLE_GLOBAL "${DECLARED_IN}")
+            add_symbol_finding(${GLOBAL_POLICY} "${PLACE}" "${IDENTIFIER}"
                 "${IDENTIFIER} can be changed from anywhere"
                 "nobody can tell who changes it or when, so nothing that uses it can be understood on its own."
                 "Make it const, if it never changes."
@@ -852,6 +1033,18 @@ function(check_symbols)
     endif()
     check_state()
 
+    set(RECORD_FILE "${SYMBOLS_DIR}/${SUBSYSTEM}/${RECORD}.cmake")
+    if(IS_OUTSIDE)
+        # Another target can compile a file of a subsystem too. What that file uses is
+        # for the subsystem to say.
+        classify(OWNER IGNORED "${COMPILED_SOURCE}")
+        if(NOT OWNER IN_LIST OUTSIDE)
+            file(REMOVE "${RECORD_FILE}")
+            return()
+        endif()
+        # The one that has the file, whichever target compiled it.
+        set(SUBSYSTEM "${OWNER}")
+    endif()
     set(CODE "list(APPEND FILES [=====[${COMPILED_SOURCE}]=====])\n")
     set(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     set(COMMAND "${PREPROCESS_CODE}")
@@ -860,7 +1053,7 @@ function(check_symbols)
         string(APPEND CODE
             "set([=====[${KEY}_${COMPILED_SOURCE}]=====] [======[${${KEY}}]======])\n")
     endforeach()
-    file(WRITE "${SYMBOLS_DIR}/${SUBSYSTEM}/${RECORD}.cmake" "${CODE}")
+    file(WRITE "${RECORD_FILE}" "${CODE}")
 endfunction()
 
 # Adds the finding that CHECKED_HEADER doesn't compile, with what the compiler

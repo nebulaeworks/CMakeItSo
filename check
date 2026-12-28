@@ -2,10 +2,12 @@
 #
 # Runs check-quick or check-full (see staticAnalysis.cmake) or check-architecture
 # (see architecture.cmake) and prints only what needs attention, with one line for
-# each finding, or a few for the architecture. Also prints the metrics history.
+# each finding, or a few for the architecture and with behaviour policies. Also prints
+# the metrics history.
 #
 # Unlike the check-full target, `check full` tests the sanitized build even if
-# there are findings, so that neither hides the other's results.
+# there are findings, so that neither hides the other's results. With behaviour
+# policies the target does too, and `full` runs what they ask of the tests.
 
 usage() {
     cat <<'EOF'
@@ -15,7 +17,8 @@ usage: check [quick|full] [--all] [-B <build directory>]
                      [-B <build directory>]
 
   quick         for use between edits (default)
-  full          everything, including the tests in a sanitized build
+  full          everything, including the tests in a sanitized build, or what
+                behaviour policies ask of the tests
   architecture  the project's architecture policies
   history       the metrics of the last 20 commits that have been measured
   --all         list every finding or commit, not just the first 20
@@ -29,8 +32,8 @@ usage: check [quick|full] [--all] [-B <build directory>]
 
 Uses every core, or as many as the environment variable CMAKEITSO_JOBS says.
 
-Exits with 0 if there is nothing to report, 1 if there are findings, and 2 if
-the check itself could not finish.
+Exits with 0 if there are no findings, 1 if there are, and 2 if the check itself
+could not finish. Notes, which behaviour policies can ask for, aren't findings.
 EOF
 }
 
@@ -443,7 +446,7 @@ architecture)
     ;;
 history)
     if [ ! -f "$build/architecture/settings.cmake" ]; then
-        echo "There is no history, as the project has no subsystems (see architecture.cmake)" >&2
+        echo "There is no history, as the project has no architecture policies (see architecture.cmake)" >&2
         exit 2
     fi
     [ "$limit" -ne 0 ] || limit=1000
@@ -471,10 +474,18 @@ STATIC_ANALYSIS_QUIET=1 cmake --build "$build" --target "check-$kind" \
 status=$?
 
 findings=0
+notes=0
 left_out=0
 open=0
 if [ -f "$summary" ]; then
     read -r findings left_out reviewed <"$summary"
+    # With behaviour policies, the number of notes can come after that of findings.
+    case $findings in
+    */*)
+        notes=${findings#*/}
+        findings=${findings%/*}
+        ;;
+    esac
     list_reasons "$reviewed"
     tail -n +2 "$summary" >"$results/$kind-shown.txt"
     errors=$findings
@@ -498,13 +509,25 @@ fi
 if [ "$findings" -gt 0 ]; then
     plural=s
     [ "$findings" -eq 1 ] && plural=
-    cat <<EOF
-$findings finding$plural. Full report: ${report#"$PWD"/}
-Fix findings in the code. If one is wrong, add it to $reviewed with the reason:
-  <path> | <check> | <the line of code>
-EOF
+    echo "$findings finding$plural. Full report: ${report#"$PWD"/}"
+    # With behaviour policies, findings are accepted rather than reviewed.
+    case $reviewed in
+    *behaviour_accepted.txt)
+        echo "Fix findings in the code. A warning that is right to keep goes in $reviewed, with the reason:"
+        echo "  <rule> | <path> | <reason> | <the line of code>"
+        ;;
+    *)
+        echo "Fix findings in the code. If one is wrong, add it to $reviewed with the reason:"
+        echo "  <path> | <check> | <the line of code>"
+        ;;
+    esac
 elif [ $status -eq 0 ]; then
     echo "No findings"
+fi
+if [ "$notes" -gt 0 ]; then
+    plural=s
+    [ "$notes" -eq 1 ] && plural=
+    echo "$notes note$plural, listed in ${report#"$PWD"/}"
 fi
 if [ "$left_out" -gt 0 ]; then
     echo "Not shown: $left_out warnings about dependencies' code, listed in ${report#"$PWD"/}"

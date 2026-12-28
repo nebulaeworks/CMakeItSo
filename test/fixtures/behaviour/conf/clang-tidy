@@ -1,0 +1,21 @@
+# Every family of checks that says something about what a program does, and the limits for
+# functions. Left out are checks that report a lot in good code, or nearly everything that
+# a case adds.
+Checks: >
+  -*,
+  clang-diagnostic-*,
+  clang-analyzer-*,
+  bugprone-*,
+  misc-*,
+  performance-*,
+  portability-*,
+  readability-function-size,
+  -bugprone-easily-swappable-parameters,
+  -misc-include-cleaner,
+  -misc-use-internal-linkage,
+  -portability-avoid-pragma-once
+
+HeaderFilterRegex: '/(include|src|test)/'
+
+CheckOptions:
+  readability-function-size.ParameterThreshold: 3

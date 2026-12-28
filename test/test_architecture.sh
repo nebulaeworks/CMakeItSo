@@ -8,113 +8,24 @@
 set -uo pipefail
 
 test_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+suite=architecture
+fixture=$test_dir/fixtures/architecture
 only=${1:-}
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 closing="DO NOT IGNORE WARNINGS: Either fix or suppress them but YOU MUST JUSTIFY YOUR CHOICE"
-jobs=$(getconf _NPROCESSORS_ONLN)
+. "$test_dir/harness.sh"
 
-# CMake looks at the compilers once for each generator, not once for each case,
-# as that takes longer than all the rest.
-gcc_args=""
-clang_args="-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++"
-mkdir "$work/empty"
-printf '%s\n' 'cmake_minimum_required(VERSION 3.24)' 'project(empty C CXX)' \
-    > "$work/empty/CMakeLists.txt"
-for generator in Ninja "Unix Makefiles"; do
-    for compiler in gcc clang; do
-        args=${compiler}_args
-        # shellcheck disable=SC2086
-        cmake -G "$generator" -S "$work/empty" -B "$work/$compiler $generator" \
-            ${!args} > "$work/$compiler $generator.log" 2>&1 &
-    done
-done
-wait
-
-# run_case <directory> <generator> <expected> <args> <change> <patterns...>
-run_case() {
-    local dir=$1 generator=$2 expected=$3 args=$4 change=$5
-    shift 5
-    local project="$dir/the project" result=pass pattern
-    mkdir -p "$dir"
-    cp -r "$test_dir/fixtures/architecture" "$project"
-    cd "$project" || return 1
-    git init --quiet .
-    local compiler=gcc
-    [[ $args == *clang* ]] && compiler=clang
-    mkdir -p build/CMakeFiles
-    cp -r "$work/$compiler $generator"/CMakeFiles/[0-9]* build/CMakeFiles/
-    # Puts a line at the start of a file, or a text in place of another.
-    first() { printf '%s\n' "$2" | cat - "$1" > "$dir/new" && cp "$dir/new" "$1"; }
-    replace() {
-        grep -qF -- "$2" "$1" || { echo "the change doesn't apply: $2"; return 1; }
-        local text
-        text=$(< "$1")
-        printf '%s\n' "${text/"$2"/"$3"}" > "$1"
-    }
-    # The same at the end of a file.
-    last() { printf '%s\n' "$2" >> "$1"; }
-    policy() { last architecture_policies.cmake "$1"; }
-    build() { cmake --build build --parallel 2; }
-    configure() {
-        eval "cmake -G '$generator' -S . -B build -DCMAKEITSO_DIR='${test_dir%/*}' $args"
-    }
-    {
-        if ! eval "$change"; then
-            result=setup
-        elif ! configure; then
-            result=configure
-        elif ! build; then
-            result=build
-        fi
-    } > "$dir/output" 2>&1
-    [[ $result == "$expected" ]] || {
-        echo "expected: $expected, got: $result"
-        return 1
-    }
-    # CMake wraps long messages.
-    tr -s ' \n' ' ' < "$dir/output" > "$dir/unwrapped"
-    for pattern in "$@"; do
-        if [[ $pattern == !* ]]; then
-            ! grep -qF -- "${pattern#!}" "$dir/unwrapped" || {
-                echo "should not print: ${pattern#!}"
-                return 1
-            }
-        elif [[ $pattern == LAST ]]; then
-            # Ninja and Make add lines of their own after it.
-            [[ $(grep -vE '^(\[|make|gmake|$|Built target)' "$dir/output" | tail -1) == "$closing" ]] || {
-                echo "the closing message isn't last"
-                return 1
-            }
-        else
-            grep -qF -- "$pattern" "$dir/unwrapped" || {
-                echo "should print: $pattern"
-                return 1
-            }
-        fi
-    done
+# For the changes that the cases make.
+policy() { last architecture_policies.cmake "$1"; }
+build() { cmake --build build --parallel 2; }
+configure() {
+    eval "cmake -G '$generator' -S . -B build -DCMAKEITSO_DIR='${test_dir%/*}' $args"
 }
-
-# check <name> <expected> <args> <change> <patterns...>
-#
-# <expected> is pass, or configure or build for the step that has to fail.
-# <args> are for configuring, and <change> is shell code that runs in the copy.
-# A pattern that starts with ! must not be printed, and LAST means that the
-# closing message has to come last.
-count=0
-check() {
-    local name=$1 generator
-    shift
-    [[ $name == *"$only"* ]] || return 0
-    for generator in Ninja "Unix Makefiles"; do
-        while (($(jobs -rp | wc -l) >= jobs)); do wait -n; done
-        count=$((count + 1))
-        local dir="$work/$count"
-        mkdir "$dir"
-        echo "$name ($generator)" > "$dir/name"
-        (run_case "$dir" "$generator" "$@" > "$dir/problem" && touch "$dir/passed") &
-    done
+run_steps() {
+    if ! configure; then
+        result=configure
+    elif ! build; then
+        result=build
+    fi
 }
 
 # ---- Projects that keep to their policies ------------------------------------
@@ -393,6 +304,24 @@ check "a looser policy with a reason" pass "" \
 check "a looser policy than a FINAL one" configure "" \
     'policy "arch_policy(GLOBAL PRIVATE_HEADER FAIL FINAL)
 arch_policy(SUBSYSTEM card PRIVATE_HEADER WARN BECAUSE \"no\")"' "which is FINAL"
+# card is in the groups middle and cards. FINAL holds whichever of the two wins.
+two_groups='arch_group(cards SUBSYSTEMS card)'
+check "FINAL in one of two groups that agree" configure "" \
+    "policy '$two_groups
+arch_policy(GROUP middle PRIVATE_HEADER FAIL FINAL)
+arch_policy(GROUP cards PRIVATE_HEADER FAIL)
+arch_policy(SUBSYSTEM card PRIVATE_HEADER WARN BECAUSE \"no\")'" \
+    "arch_policy(SUBSYSTEM card PRIVATE_HEADER) is looser than what applies to card, which is FINAL with arch_policy(GROUP middle PRIVATE_HEADER)"
+check "FINAL in the looser of two groups" configure "" \
+    "policy '$two_groups
+arch_policy(GROUP middle PRIVATE_HEADER WARN BECAUSE \"w\" FINAL)
+arch_policy(GROUP cards PRIVATE_HEADER FAIL)
+arch_policy(SUBSYSTEM card PRIVATE_HEADER INFO BECAUSE \"no\")'" \
+    "which is FINAL with arch_policy(GROUP middle PRIVATE_HEADER)"
+check "a looser group beside a FINAL one" pass "" \
+    "policy '$two_groups
+arch_policy(GROUP middle PRIVATE_HEADER FAIL FINAL)
+arch_policy(GROUP cards PRIVATE_HEADER WARN BECAUSE \"the other one holds\")'" "!error:"
 
 # ---- Building again after a change -------------------------------------------
 
@@ -434,6 +363,15 @@ check "a function declared by hand" build "" \
     "$by_hand && first card/src/card.c 'int wire_secret(void);'" \
     "card/src/card.c:1: error: card uses wire_secret from wire, but declares it itself [call-without-header]" \
     "nothing shows that card depends on wire/src/wire.c"
+check "a function declared by hand in a source that another target compiles too" build "" \
+    "$by_hand && first card/src/card.c 'int wire_secret(void);' &&
+     echo 'int copy_own(void); int copy_own(void) { return 0; }' > own.c &&
+     printf '%s\n' 'add_library(zcopy STATIC own.c card/src/card.c)' \
+         'target_include_directories(zcopy PRIVATE card/include audio/include wire/include' \
+         '    rates/include vendor)' \
+         'target_compile_definitions(zcopy PRIVATE KIT_CHANNELS=2)' \
+         'add_dependencies(card zcopy)' >> CMakeLists.txt" \
+    "card uses wire_secret from wire, but declares it itself"
 check "a function declared by hand in a private header" build "" \
     "$by_hand && last card/src/driver.h 'int wire_secret(void);'" \
     "card uses wire_secret from wire, but declares it itself"
@@ -787,8 +725,6 @@ check "a long function in a header that several files include" build "" \
 check "a long function in a subsystem without sources" build "" \
     'printf "%s\n" "static inline $(long_function rates_long 61 | tail -n +2)" >> rates/include/kit/rates.h' \
     "rates/include/kit/rates.h:3: error: rates_long is 61 lines long"
-check "a long function that is not in a subsystem" pass "" \
-    'long_function helper 61 >> app/main.cpp' "!error:"
 check "limits as warnings" pass "" "$add_long && policy 'arch_policy(GLOBAL MAX_FUNCTION_LINES 60 WARN BECAUSE test)'" \
     "audio_long is 61 lines long" "max-function-lines | audio:audio_long | 61 | <why it is right here>" LAST
 check "a function between the two limits" pass "" \
@@ -838,9 +774,15 @@ check "a function with its own limit against a FINAL one" build "" \
     "$add_long && policy 'arch_policy(GLOBAL MAX_FUNCTION_LINES 50 WARN 60 FAIL FINAL)
 arch_policy(FUNCTION audio_long MAX_FUNCTION_LINES 70 FAIL BECAUSE \"it is one table\")'" \
     "is looser than what applies to audio, which is FINAL [policy]"
+check "a function against a limit that is FINAL in one of two groups" build "" \
+    "$add_long && policy 'arch_group(sounds SUBSYSTEMS audio)
+arch_policy(GROUP middle MAX_FUNCTION_LINES 50 WARN 60 FAIL FINAL)
+arch_policy(GROUP sounds MAX_FUNCTION_LINES 50 WARN 60 FAIL)
+arch_policy(FUNCTION audio_long MAX_FUNCTION_LINES 70 FAIL BECAUSE \"it is one table\")'" \
+    "is looser than what applies to audio, which is FINAL [policy]"
 check "a limit for a function that is not there" pass "" \
     "policy 'arch_policy(FUNCTION audio_lnog MAX_FUNCTION_LINES 70 FAIL BECAUSE \"it is one table\")'" \
-    "architecture_policies.cmake:13: warning: no subsystem has a function called audio_lnog, so arch_policy(FUNCTION audio_lnog MAX_FUNCTION_LINES) does nothing [policy]" \
+    "architecture_policies.cmake:13: warning: there is no function called audio_lnog, so arch_policy(FUNCTION audio_lnog MAX_FUNCTION_LINES) does nothing [policy]" \
     LAST
 check "a function with a rule about types" configure "" \
     "policy 'arch_policy(FUNCTION audio_mix MAX_CLASS_LINES 70 FAIL)'" \
@@ -896,7 +838,7 @@ check "a class with its own limit" pass "" \
     'last panel/src/panel.cpp "class A {}; class B : A {}; class C : B {}; class D : C {}; class E : D {};" &&
      policy "arch_policy(CLASS E MAX_INHERITANCE_DEPTH 4 FAIL BECAUSE \"the framework wants it\")"' "!error:"
 check "a limit for a class that is not there" pass "" \
-    'policy "arch_policy(CLASS Mxier MAX_CLASS_FIELDS 2 FAIL)"' "no subsystem has a class called Mxier" LAST
+    'policy "arch_policy(CLASS Mxier MAX_CLASS_FIELDS 2 FAIL)"' "there is no class called Mxier" LAST
 check "a class in a private header" build "" \
     '{ echo "struct driver {"; repeat 16 "    int field#;"; echo "};"; } >> card/src/driver.h' \
     "card/src/driver.h:3: error: driver has 16 fields"
@@ -1607,8 +1549,10 @@ template <typename T> concept Readable = requires(T value) {
 
 # ---- What files are called and where they are --------------------------------
 
+# The program has to fit as well.
 check "names and places that fit" pass "" \
-    'policy "arch_policy(GLOBAL FILE_NAMES \"{lower_case}.c\" \"{lower_case}.h\" \"{subsystem}.*pp\" FAIL)
+    'mkdir app/src && mv app/main.cpp app/src/app.cpp && replace CMakeLists.txt app/main.cpp app/src/app.cpp &&
+     policy "arch_policy(GLOBAL FILE_NAMES \"{lower_case}.c\" \"{lower_case}.h\" \"{subsystem}.*pp\" FAIL)
 arch_policy(GLOBAL SOURCE_PATHS \"{subsystem}/src/*\" FAIL)
 arch_policy(GLOBAL PUBLIC_HEADER_PATHS \"{subsystem}/include/{library}/*\" FAIL)
 arch_policy(GLOBAL PRIVATE_HEADER_PATHS \"*/src/*.h\" FAIL)"' "!error:" "!warning"
@@ -1624,11 +1568,12 @@ check "names and places that only warn" pass "" \
 arch_policy(GLOBAL PUBLIC_HEADER_PATHS \"*/include/*\" WARN)
 arch_policy(SUBSYSTEM audio PUBLIC_HEADER_PATHS \"*/public/*\" WARN BECAUSE \"it is new\")
 arch_policy(GLOBAL PRIVATE_HEADER_PATHS \"{subsystem}/*/d*.h\" INFO)" &&
-     cp card/src/driver.h app/unowned.h && cp card/src/driver.h card/src/extra.h' \
+     mkdir spare && cp card/src/driver.h spare/unowned.h && cp card/src/driver.h card/src/extra.h' \
     "card/src/driver.c:1: warning: driver.c doesn't fit how the files of card are called: {subsystem}* [file-names]" \
     "card/src/driver.h:1: warning: driver.h doesn't fit" "wire/src/detail.h:1: warning" \
     "audio.h:1: warning: this isn't where the public headers of audio are: */public/* [public-header-paths]" \
-    "file-names | card | card/src/driver.c |" "!unowned" "Architecture warnings: 6, notes: 2" LAST
+    "app/main.cpp:1: warning: main.cpp doesn't fit how the files of app are called: {subsystem}*" \
+    "file-names | card | card/src/driver.c |" "!unowned" "Architecture warnings: 7, notes: 2" LAST
 check "a new private header" pass "" \
     'policy "arch_policy(SUBSYSTEM card FILE_NAMES \"card*\" \"driver*\" WARN)" && configure && build &&
      sleep 1 && echo "#pragma once" > card/src/other.h && first card/src/card.c "#include \"other.h\""' \
@@ -1816,6 +1761,506 @@ check "the page after a change" pass "" \
      replace audio/include/kit/audio.h 'int audio_mix' 'int audio_fade(int by);
 int audio_mix' && $show_page" 'Blends sound.' '`audio_fade()`' "!Mixes sound"
 
+# ---- Code outside subsystems -------------------------------------------------
+
+check "outside: a long function in a program" build "" 'long_function helper 92 >> app/main.cpp' \
+    "app/main.cpp:6: error: helper is 92 lines long, and the limit is 60 [max-function-lines]" \
+    "Cutting it at an arbitrary line only lowers the number"
+library='echo "add_library(extra extra.c)" >> CMakeLists.txt && long_function extra_long 92 > extra.c'
+check "outside: a long function in another library" build "" "$library" \
+    "extra.c:2: error: extra_long is 92 lines long, and the limit is 60"
+test_program='mkdir test && echo "add_executable(wire_test test/wire_test.c)" >> CMakeLists.txt &&
+    { long_function helper 92 && echo "int main(void) { return helper(0); }"; } > test/wire_test.c'
+check "outside: a long function in a test program" build "" "$test_program" \
+    "test/wire_test.c:2: error: helper is 92 lines long"
+check "outside: a header next to a program" build "" \
+    'mkdir tool && printf "%s\n" "#pragma once" "static inline $(long_function tool_long 92 | tail -n +2)" > tool/tool.h &&
+     printf "%s\n" "#include \"tool.h\"" "int main(void) { return tool_long(0); }" > tool/main.c &&
+     echo "add_executable(tool tool/main.c)" >> CMakeLists.txt' \
+    "tool/tool.h:2: error: tool_long is 92 lines long"
+check "outside: a header in an include directory of a library" build "" \
+    'mkdir -p extra/include/extra && echo "#include \"extra/extra.h\"" > extra/extra.c &&
+     printf "%s\n" "#pragma once" "static inline $(long_function extra_long 92 | tail -n +2)" > extra/include/extra/extra.h &&
+     printf "%s\n" "add_library(extra extra/extra.c)" "target_include_directories(extra PUBLIC extra/include)" >> CMakeLists.txt' \
+    "extra/include/extra/extra.h:2: error: extra_long is 92 lines long"
+check "outside: the headers of a header-only library" build "" \
+    'mkdir -p only/include/only && printf "%s\n" "#pragma once" "static inline $(long_function only_long 92 | tail -n +2)" > only/include/only/only.h &&
+     printf "%s\n" "add_library(only INTERFACE)" \
+         "target_sources(only INTERFACE FILE_SET HEADERS BASE_DIRS only/include FILES only/include/only/only.h)" \
+         "target_link_libraries(app PRIVATE only)" >> CMakeLists.txt &&
+     first app/main.cpp "#include \"only/only.h\""' \
+    "only/include/only/only.h:2: error: only_long is 92 lines long"
+check "outside: a SUBSYSTEM policy replaces the global one only there" build "" \
+    'long_function audio_long 92 >> audio/src/audio.c && long_function helper 92 >> app/main.cpp &&
+     policy "arch_policy(SUBSYSTEM audio MAX_FUNCTION_LINES 100 FAIL BECAUSE test)"' \
+    "helper is 92 lines long" "!audio_long is"
+check "outside: so does a GROUP policy" build "" \
+    'long_function audio_long 92 >> audio/src/audio.c && long_function helper 92 >> app/main.cpp &&
+     policy "arch_policy(GROUP middle MAX_FUNCTION_LINES 100 FAIL BECAUSE test)"' \
+    "helper is 92 lines long" "!audio_long is"
+check "outside: a policy for one function" pass "" \
+    'long_function helper 92 >> app/main.cpp &&
+     policy "arch_policy(FUNCTION helper MAX_FUNCTION_LINES 100 FAIL BECAUSE test)"' \
+    "!error:" "!warning"
+check "outside: boundaries aren't checked" pass "" \
+    'first app/main.cpp "#include \"frame.h\"
+#include \"kit/rates.h\"" && echo "target_include_directories(app PRIVATE wire/src)" >> CMakeLists.txt &&
+     policy "arch_policy(GLOBAL MAY_NOT_USE std_io FAIL)
+arch_policy(GLOBAL OWN_NAMESPACE WARN)
+arch_policy(GLOBAL UNDOCUMENTED_API WARN)"
+     echo "int loose(int x); int loose(int x) { return x; }" >> app/main.cpp' \
+    "!main.cpp:" "!main.cpp uses" "!app uses"
+check "outside: a path that goes around the include directories" build "" \
+    "first app/main.cpp '#include \"../wire/src/frame.h\"'" \
+    "app/main.cpp:1: error: main.cpp includes ../wire/src/frame.h, which goes around the include directories [parent-include]" \
+    "!private-header" "!which is not in its DEPENDS"
+check "outside: a variable that anyone can change" build "" \
+    'echo "int shared_count;" >> app/main.cpp && policy "arch_policy(GLOBAL WRITABLE_GLOBAL FAIL)"' \
+    "app/main.cpp:5: error: shared_count can be changed from anywhere [writable-global]"
+check "outside: a long class" build "" \
+    'echo "struct Wide { int a; int b; int c; };" >> app/main.cpp &&
+     policy "arch_policy(GLOBAL MAX_CLASS_FIELDS 2 FAIL)"' \
+    "app/main.cpp:5: error: Wide has 3 fields, and the limit is 2 [max-class-fields]"
+check "outside: the name of a file" build "" \
+    'policy "arch_policy(GLOBAL FILE_NAMES {subsystem} {subsystem}_* detail.h frame.h driver.* FAIL)"' \
+    "app/main.cpp:1: error: main.cpp" "[file-names]"
+
+# Not the project's own: what another target only offers, what is in a submodule, and
+# what the build makes.
+theirs='mkdir -p vendor/inner sub build/_deps &&
+    printf "%s\n" "#pragma once" "static inline $(long_function vendor_long 92 | tail -n +2)" > vendor/inner/theirs.h &&
+    first app/main.cpp "#include \"inner/theirs.h\"" && echo "target_link_libraries(app PRIVATE vendor)" >> CMakeLists.txt &&
+    git init -q sub && long_function sub_long 92 > sub/sub.c && echo "add_library(sub sub.c)" > sub/CMakeLists.txt &&
+    echo "add_subdirectory(sub)" >> CMakeLists.txt &&
+    long_function fetched_long 92 > build/_deps/fetched.c && echo "add_library(fetched build/_deps/fetched.c)" >> CMakeLists.txt &&
+    long_function made_long 92 > made.c.in &&
+    echo "configure_file(made.c.in made.c COPYONLY)
+add_library(made \${CMAKE_CURRENT_BINARY_DIR}/made.c)" >> CMakeLists.txt'
+check "outside: what isn't the project's own" pass "" "$theirs" "!is 92 lines long" "!error:"
+
+check "outside: a source that two programs compile" pass "" \
+    'long_function twice 55 > twice.c && printf "%s\n" "int twice(int x);" "int main(void) { return twice(0); }" > one.c && cp one.c two.c &&
+     printf "%s\n" "add_executable(one one.c twice.c)" "add_executable(two two.c twice.c)" >> CMakeLists.txt &&
+     configure && build && { "${test_dir%/*}/check" architecture -B build > said || true; } &&
+     echo "reported $(grep -c "twice is 55 lines long" said) times"' \
+    "reported 1 times"
+check "outside: a program that isn't built by default" build "" \
+    'long_function helper 92 > extra.c && echo "int main(void) { return helper(0); }" >> extra.c &&
+     echo "add_executable(extra EXCLUDE_FROM_ALL extra.c)" >> CMakeLists.txt' \
+    "helper is 92 lines long" "!Linking C executable extra"
+
+# Macros that nobody in the project has written, as test frameworks have them.
+macros='mkdir ../theirs && printf "%s\n" "#define THEIR_TEST(name) static int *name##_made = new int(0); static void name()" \
+    "#define THEIR_CHECK(x) do { if (x) { while (x) { if (x) { for (;;) { if (x) { break; } } } } } } while (false)" > ../theirs/theirs.h &&
+    echo "target_include_directories(app SYSTEM PRIVATE \${CMAKE_SOURCE_DIR}/../theirs)" >> CMakeLists.txt &&
+    first app/main.cpp "#include <theirs.h>" && policy "arch_policy(GLOBAL RAW_OWNERSHIP WARN)"'
+check "outside: what a macro from outside hides" pass "" \
+    "$macros"' && echo "THEIR_TEST(mine) { THEIR_CHECK(true); }" >> app/main.cpp' \
+    "!raw-ownership" "!max-function-nesting" "!error:"
+# As the test frameworks do, the macro writes the name of the function itself.
+check "outside: a long function that a macro from outside names" build "" \
+    "$macros"' && echo "#define THEIR_CASE(name) struct name { void body(); }; void name::body()" >> ../theirs/theirs.h &&
+     { echo "THEIR_CASE(mine) {"; echo "    int x = 0;"; repeat 90 "    x += #;"; echo "    (void)x;
+}"; } >> app/main.cpp' \
+    "THEIR_CASE(mine) is 93 lines long, and the limit is 60 [max-function-lines]" "!raw-ownership"
+# The frameworks give all their cases the same name, so each goes by what is written.
+check "outside: accepting one of the cases of a test framework" pass "" \
+    "$macros"' && echo "#define THEIR_CASE(name) struct name { void body(); }; void name::body()" > ../theirs/case.h &&
+     first app/main.cpp "#include <case.h>" &&
+     for name in one two; do echo "THEIR_CASE($name) {"; echo "    int x = 0;"; repeat 52 "    x += #;"; echo "    (void)x;
+}"; done >> app/main.cpp && mkdir conf &&
+     echo "max-function-lines | app:THEIR_CASE(one) | 55 | it is one table" > conf/architecture_accepted.txt &&
+     policy "arch_policy(GLOBAL MAX_COPIED_LINES OFF BECAUSE test)"' \
+    "THEIR_CASE(two) is 55 lines long" "!THEIR_CASE(one) is" "accepted: 1"
+check "outside: new and delete that the project writes" pass "" \
+    "$macros"' && echo "#define OUR_NEW() new int(1)
+void ours(); void ours() { delete OUR_NEW(); }
+void more(); void more() { THEIR_CHECK(new int(2)); }" >> app/main.cpp' \
+    "ours makes something with new" "ours deletes something itself" "more makes something with new"
+
+# A project without subsystems: a library, and a program that uses it.
+plain='rm -rf app audio card panel rates vendor wire && mkdir -p include/plain src tool &&
+    printf "%s\n" "#pragma once" "int plain_twice(int x);" > include/plain/plain.h &&
+    printf "%s\n" "#include \"plain/plain.h\"" "int plain_twice(int x) { return 2 * x; }" > src/plain.c &&
+    printf "%s\n" "#include \"plain/plain.h\"" "int main(void) { return plain_twice(0); }" > tool/main.c &&
+    printf "%s\n" "cmake_minimum_required(VERSION 3.24)" "project(plain LANGUAGES C CXX)" \
+        "list(APPEND CMAKE_MODULE_PATH \"\${CMAKEITSO_DIR}\")" "include(architecture)" \
+        "include(\${CMAKE_CURRENT_SOURCE_DIR}/architecture_policies.cmake)" \
+        "add_library(plain src/plain.c)" "target_include_directories(plain PUBLIC include)" \
+        "add_executable(tool tool/main.c)" "target_link_libraries(tool PRIVATE plain)" > CMakeLists.txt &&
+    echo "arch_preset(recommended)" > architecture_policies.cmake'
+check "no subsystems: keeps to the policies" pass "" \
+    "$plain"' && configure && build && "${test_dir%/*}/check" architecture -B build' \
+    "Architecture warnings: 0" "!error:" "!Not checked"
+check "no subsystems: a long function" build "" "$plain && long_function helper 92 >> tool/main.c" \
+    "tool/main.c:4: error: helper is 92 lines long, and the limit is 60 [max-function-lines]"
+check "no subsystems: a long function in a library" build "" "$plain && long_function helper 92 >> src/plain.c" \
+    "src/plain.c:4: error: helper is 92 lines long"
+check "no subsystems: a header of a library" build "" \
+    "$plain"' && printf "%s\n" "static inline $(long_function helper 92 | tail -n +2)" >> include/plain/plain.h' \
+    "include/plain/plain.h:3: error: helper is 92 lines long"
+check "no subsystems: nothing is checked without a policy" pass "" \
+    "$plain"' && : > architecture_policies.cmake && long_function helper 92 >> tool/main.c &&
+     configure && build && test ! -e build/architecture/state.txt' \
+    "!error:" "!warning"
+check "no subsystems: one policy is enough" build "" \
+    "$plain"' && echo "arch_policy(GLOBAL MAX_FUNCTION_LINES 10 FAIL)" > architecture_policies.cmake &&
+     long_function helper 11 >> tool/main.c' \
+    "helper is 11 lines long, and the limit is 10"
+check "no subsystems: a looser policy needs a reason" configure "" \
+    "$plain"' && echo "arch_policy(GLOBAL MAX_FUNCTION_LINES 99 FAIL)" > architecture_policies.cmake' \
+    "is looser than what holds without it, so it needs BECAUSE"
+check "no subsystems: a pointer in a header without a comment" pass "" \
+    "$plain"' && echo "struct plain_view { const int *values; };" >> include/plain/plain.h &&
+     echo "arch_policy(GLOBAL UNDOCUMENTED_POINTER WARN)" > architecture_policies.cmake' \
+    "include/plain/plain.h:3: warning: plain_view::values is a pointer" "[undocumented-pointer]"
+
+# ---- Loops of files ----------------------------------------------------------
+
+no_loops='policy "arch_policy(GLOBAL NO_FILE_LOOPS WARN)"'
+# Gives audio a second source, which uses audio.c and is used by it.
+add_loop='printf "%s\n" "int audio_mix(int, int);" "int mix_twice(int x);" \
+        "int mix_twice(int x) { return audio_mix(x, x); }" > audio/src/mix.c &&
+    printf "%s\n" "int mix_twice(int x);" "int audio_again(int x);" \
+        "int audio_again(int x) { return mix_twice(x); }" >> audio/src/audio.c &&
+    replace CMakeLists.txt "SOURCES audio/src/audio.c" "SOURCES audio/src/audio.c audio/src/mix.c"'
+# The same in C++, where only the #include lines say who uses whom.
+add_cpp_loop='for pair in "one two" "two one"; do
+        read -r name other <<< "$pair"
+        printf "%s\n" "#pragma once" "int panel_$name(int x);" > panel/src/$name.hpp
+        printf "%s\n" "#include \"$name.hpp\"" "#include \"$other.hpp\"" \
+            "int panel_$name(int x) { return x > 0 ? panel_$other(x - 1) : 0; }" > panel/src/$name.cpp
+    done &&
+    replace CMakeLists.txt "SOURCES panel/src/panel.cpp" \
+        "SOURCES panel/src/panel.cpp panel/src/one.cpp panel/src/two.cpp"'
+audio_loop="audio has 2 files that use each other in a loop: audio.c uses mix.c, mix.c uses audio.c"
+# Prints how often the report has a loop of files.
+loops='configure && build &&
+    echo "loops: $(grep -c "\[no-file-loops\]" build/architecture/report.txt)"'
+
+check "file loops: in C, once" pass "" \
+    "$no_loops && $add_loop && $loops" \
+    "audio/src/audio.c:5: warning: $audio_loop [no-file-loops]" "loops: 1"
+check "file loops: in C++, once" pass "" \
+    "$no_loops && $add_cpp_loop && $loops" \
+    "panel has 2 files that use each other in a loop: one.cpp uses two.cpp, two.cpp uses one.cpp" \
+    "loops: 1"
+check "file loops: in C with Clang" pass "$clang_args" "$no_loops && $add_loop" "$audio_loop"
+check "file loops: none" pass "" \
+    'policy "arch_policy(GLOBAL NO_FILE_LOOPS FAIL)"' "!no-file-loops" "!error:"
+check "file loops: off without a policy" pass "" "$add_loop && $add_cpp_loop" "!no-file-loops"
+check "file loops: the preset" pass "" \
+    "policy 'arch_preset(recommended)' && $add_loop" "$audio_loop"
+check "file loops: at FAIL" build "" \
+    'policy "arch_policy(GLOBAL NO_FILE_LOOPS FAIL)" && '"$add_loop" "error: $audio_loop"
+accept_loop='mkdir -p conf &&
+    echo "no-file-loops | audio | audio.c, mix.c | they are one thing" > conf/architecture_accepted.txt'
+check "file loops: an accepted one" pass "" \
+    "$no_loops && $add_loop && $accept_loop" "!files that use each other"
+check "file loops: one that has grown since it was accepted" pass "" \
+    "$no_loops && $add_loop && $accept_loop"' &&
+     printf "%s\n" "int audio_mix(int, int);" "int mix_more(int x);" \
+         "int mix_more(int x) { return audio_mix(x, x); }" > audio/src/more.c &&
+     printf "%s\n" "int mix_more(int x);" "int mix_most(int x);" \
+         "int mix_most(int x) { return mix_more(x); }" >> audio/src/mix.c &&
+     replace CMakeLists.txt "audio/src/mix.c" "audio/src/mix.c audio/src/more.c"' \
+    "audio has 3 files that use each other in a loop"
+check "file loops: one of each subsystem" pass "" \
+    "$no_loops && $add_loop && $add_cpp_loop && $loops" \
+    "$audio_loop" "panel has 2 files" "loops: 2"
+# NO_LOOPS reports this one, so NO_FILE_LOOPS doesn't.
+check "file loops: between two subsystems" pass "" \
+    'policy "arch_policy(GLOBAL NO_FILE_LOOPS WARN)
+arch_policy(GLOBAL NO_LOOPS WARN BECAUSE x)" &&
+     replace CMakeLists.txt "DEPENDS wire)" "DEPENDS wire card)" &&
+     printf "%s\n" "#include \"kit/card.h\"" "int audio_back(void);" \
+         "int audio_back(void) { return card_start(); }" >> audio/src/audio.c' \
+    "depend on each other in a loop" "!no-file-loops"
+# Gives the project a program of two files that use each other.
+tool_loop='mkdir tool &&
+    printf "%s\n" "int other(int x);" "int again(int x) { return x; }" \
+        "int main(void) { return other(1); }" > tool/main.c &&
+    printf "%s\n" "int again(int x);" "int other(int x) { return again(x); }" > tool/other.c &&
+    echo "add_executable(tool tool/main.c tool/other.c)" >> CMakeLists.txt'
+tool_has="tool has 2 files that use each other in a loop: main.c uses other.c, other.c uses main.c"
+check "file loops: outside the subsystems" pass "" "$no_loops && $tool_loop && $loops" \
+    "$tool_has" "loops: 1"
+check "file loops: between two libraries outside the subsystems" pass "" \
+    "$no_loops"' && mkdir first second &&
+     printf "%s\n" "int second_one(void);" "int first_one(void) { return second_one(); }" \
+         "int first_two(void) { return 1; }" > first/a.c &&
+     printf "%s\n" "int first_two(void);" "int second_one(void) { return first_two(); }" > second/b.c &&
+     printf "%s\n" "add_library(first first/a.c)" "add_library(second second/b.c)" \
+         "target_link_libraries(first PRIVATE second)" \
+         "target_link_libraries(second PRIVATE first)" >> CMakeLists.txt' \
+    "first has 2 files that use each other in a loop: a.c uses b.c, b.c uses a.c"
+check "file loops: without any subsystem" pass "" \
+    'rm -rf app audio card panel rates vendor wire &&
+     printf "%s\n" "cmake_minimum_required(VERSION 3.24)" "project(loops LANGUAGES C)" \
+         "list(APPEND CMAKE_MODULE_PATH \"\${CMAKEITSO_DIR}\")" "include(architecture)" \
+         "arch_policy(GLOBAL NO_FILE_LOOPS WARN)" > CMakeLists.txt && '"$tool_loop" "$tool_has"
+# Another target that compiles a source of a subsystem doesn't stand in for the subsystem.
+check "file loops: a source that another target compiles as well" pass "" \
+    "$no_loops && $add_loop"' &&
+     echo "int copy_own(void); int copy_own(void) { return 0; }" > own.c &&
+     printf "%s\n" "add_library(zcopy STATIC own.c audio/src/audio.c audio/src/mix.c)" \
+         "target_include_directories(zcopy PRIVATE audio/include wire/include wire/src)" \
+         "add_dependencies(audio zcopy)" >> CMakeLists.txt &&
+     '"$loops" "$audio_loop" "loops: 1"
+
+# ---- Policies for paths ------------------------------------------------------
+
+# Writes a library in a directory that breaks every rule that PATHS can have. The names
+# differ from those of any other one.
+offences() {
+    mkdir -p "$1"
+    sed "s/NS/$1/g" > "$1/bad_$1.h" <<'EOF'
+#pragma once
+namespace NS {
+struct Shape_NS { virtual ~Shape_NS() = default; virtual int area() = 0; };
+struct Circle_NS : Shape_NS { int area() override; };
+struct Base_NS { int a; };
+struct Middle_NS : Base_NS { int b; };
+struct Low_NS : Middle_NS { int c; };
+struct View_NS { const int *values; };
+struct Big_NS {
+    int one;
+    int two;
+    int get_one() const;
+    int get_two() const;
+};
+void flag_NS(int count, bool loud);
+int swapped_NS(int width, int height);
+int many_NS(int a, long b, char c);
+int for_circle_NS(int x);
+}
+EOF
+    sed "s/NS/$1/g" > "$1/bad_$1.cpp" <<'EOF'
+#include "../NS/bad_NS.h"
+#include "use_NS.h"
+namespace NS {
+int shared_NS;
+int calls_NS() {
+    static int count;
+    return ++count;
+}
+int own_NS(int x) { return x; }
+int swapped_NS(int width, int height) {
+    int area = width;
+    area *= 2;
+    int rest = height;
+    return area + rest;
+}
+int many_NS(int a, long b, char c) { return a + static_cast<int>(b) + c; }
+int for_circle_NS(int x) { return own_NS(x); }
+void raw_NS() {
+    int *made = new int(1);
+    delete made;
+}
+int nested_NS(int x) {
+    if (x > 0) {
+        if (x > 1) {
+            return 1;
+        }
+    }
+    return 0;
+}
+static int step_NS(int x) { return x + 1; }
+int router_NS(int x) {
+    if (x > 0) {
+        if (x > 1) {
+            return step_NS(x);
+        }
+    }
+    return 0;
+}
+void fail_NS() { throw 1; }
+struct Twice_NS { int first; int second; };
+int sum_NS(const int *values, int count) {
+    int total = 0;
+    for (int i = 0; i < count; i++) {
+        total += values[i] * 3;
+        total ^= values[i] >> 2;
+        total -= values[i] % 7;
+    }
+    return total + calls_NS();
+}
+}
+EOF
+    sed "s/NS/$1/g" > "$1/use_$1.cpp" <<'EOF'
+#include "bad_NS.h"
+namespace NS {
+int Circle_NS::area() { return for_circle_NS(2); }
+struct Twice_NS { int first; int second; };
+int add_NS(const int *values, int count) {
+    int total = 0;
+    for (int i = 0; i < count; i++) {
+        total += values[i] * 3;
+        total ^= values[i] >> 2;
+        total -= values[i] % 7;
+    }
+    return total;
+}
+}
+EOF
+    # With the #include in the source above, the two use each other.
+    echo "#pragma once" > "$1/use_$1.h"
+    echo "add_library($1 $1/bad_$1.cpp $1/use_$1.cpp)" >> CMakeLists.txt
+}
+# <rule>, and what it is with: a number, patterns or nothing.
+every_rule=(
+    "MAX_FUNCTION_LINES 5" "MAX_FUNCTION_COMPLEXITY 2" "MAX_ROUTING_COMPLEXITY 10%"
+    "MAX_FUNCTION_NESTING 1" "MAX_FUNCTION_PARAMETERS 2" "MAX_CLASS_LINES 4"
+    "MAX_CLASS_METHODS 1" "MAX_CLASS_FIELDS 1" "MAX_INHERITANCE_DEPTH 1" "WRITABLE_GLOBAL"
+    "HIDDEN_STATE" "RAW_OWNERSHIP" "UNDOCUMENTED_POINTER" "COULD_BE_PRIVATE"
+    "ONLY_USED_BY_ONE_CLASS" "BOOLEAN_PARAMETER" "SWAPPABLE_PARAMETERS"
+    "SINGLE_IMPLEMENTATION" "ERROR_STYLE THROWS NOTHING" "MAX_COPIED_LINES 3"
+    "REPEATED_DEFINITION" "FILE_NAMES good_*" "SOURCE_PATHS src/*" "PARENT_INCLUDE"
+    "NO_FILE_LOOPS")
+# Writes the policies for here/ and there/: each rule at the first level for all of the
+# project, and at the second for there/.
+both_policies() {
+    local rule name
+    for rule in "${every_rule[@]}"; do
+        name=${rule%% *}
+        if [[ $1 == OFF ]]; then
+            echo "arch_policy(GLOBAL $name OFF BECAUSE \"not for all of it\")"
+            echo "arch_policy(PATHS there/* $rule $2)"
+        else
+            echo "arch_policy(GLOBAL $rule $1 BECAUSE \"for most of it\")"
+            echo "arch_policy(PATHS there/* $name OFF BECAUSE \"not there\")"
+        fi
+    done > architecture_policies.cmake
+}
+# Prints "found: <directory> <rule>" for each rule that reports something there.
+found() {
+    configure && build
+    "${test_dir%/*}/check" architecture -B build > /dev/null
+    # What it prints leaves some out, if there are many.
+    sed -nE 's,^ *(here|there)/[^:]*:[0-9]+: warning: .*\[([a-z-]+)\]$,found: \1 \2,p' \
+        build/architecture/report.txt | sort -u
+}
+# <directory>, as the patterns for every rule.
+all_found() {
+    local rule name
+    for rule in "${every_rule[@]}"; do
+        name=${rule%% *}
+        name=${name,,}
+        printf '%s\n' "found: $1 ${name//_/-}"
+    done
+}
+two='rm -rf app audio card panel rates vendor wire &&
+    printf "%s\n" "cmake_minimum_required(VERSION 3.24)" "project(two LANGUAGES C CXX)" \
+        "list(APPEND CMAKE_MODULE_PATH \"\${CMAKEITSO_DIR}\")" "include(architecture)" \
+        "include(\${CMAKE_CURRENT_SOURCE_DIR}/architecture_policies.cmake)" > CMakeLists.txt &&
+    offences here && offences there'
+mapfile -t found_there < <(all_found there)
+mapfile -t found_here < <(all_found here)
+check "paths: a rule that only a PATHS policy turns on" pass "" \
+    "$two && both_policies OFF WARN && found" "${found_there[@]}" "!found: here"
+check "paths: a PATHS policy that turns a rule off" pass "" \
+    "$two && both_policies WARN OFF && found" "${found_here[@]}" "!found: there"
+
+check "paths: a long function that is left out there and nowhere else" build "" \
+    "$test_program"' && long_function other 92 >> app/main.cpp &&
+     policy "arch_policy(PATHS test/* MAX_FUNCTION_LINES OFF BECAUSE \"a test is one long scenario\")"' \
+    "app/main.cpp:6: error: other is 92 lines long" "!helper is"
+check "paths: PATHS goes before SUBSYSTEM, and the longest pattern wins" pass "" \
+    "$add_long"' && policy "arch_policy(SUBSYSTEM audio MAX_FUNCTION_LINES 10 FAIL)
+arch_policy(PATHS audio/* MAX_FUNCTION_LINES 20 FAIL BECAUSE a)
+arch_policy(PATHS ./audio/src/* MAX_FUNCTION_LINES 100 FAIL BECAUSE b)"' "!error:" "!warning"
+check "paths: a whole path goes before a pattern" build "" \
+    "$add_long"' && policy "arch_policy(PATHS audio/src/audio.c MAX_FUNCTION_LINES 30 FAIL)
+arch_policy(PATHS audio/src/audio.c* MAX_FUNCTION_LINES 100 FAIL BECAUSE b)"' \
+    "audio_long is 61 lines long, and the limit is 30"
+check "paths: a function with its own limit goes before PATHS" build "" \
+    "$add_long"' && policy "arch_policy(PATHS audio/* MAX_FUNCTION_LINES 100 FAIL BECAUSE a)
+arch_policy(FUNCTION audio_long MAX_FUNCTION_LINES 30 FAIL)"' \
+    "audio_long is 61 lines long, and the limit is 30"
+check "paths: a function that is looser than its path" build "" \
+    "$add_long"' && policy "arch_policy(PATHS audio/* MAX_FUNCTION_LINES 30 FAIL)
+arch_policy(FUNCTION audio_long MAX_FUNCTION_LINES 45 FAIL)"' \
+    "arch_policy(FUNCTION audio_long MAX_FUNCTION_LINES) is looser than what applies to audio, so it needs BECAUSE"
+check "paths: a function that is looser than a FINAL path" build "" \
+    "$add_long"' && policy "arch_policy(PATHS audio/* MAX_FUNCTION_LINES 30 FAIL FINAL)
+arch_policy(FUNCTION audio_long MAX_FUNCTION_LINES 45 FAIL BECAUSE b)"' \
+    "arch_policy(FUNCTION audio_long MAX_FUNCTION_LINES) is looser than what applies to audio, which is FINAL"
+check "paths: a variable in one subsystem" build "" \
+    'last audio/src/audio.c "int audio_count;" && last wire/src/wire.c "int wire_count;" &&
+     policy "arch_policy(PATHS audio/* WRITABLE_GLOBAL FAIL)"' \
+    "audio_count can be changed from anywhere" "!wire_count can"
+
+returns='last audio/include/kit/audio.h "typedef enum { AUDIO_DONE } audio_stage;
+typedef enum { AUDIO_BAD } audio_error;
+audio_stage audio_one(void);
+audio_error audio_four(void);" && last wire/include/kit/wire.h "typedef enum { WIRE_BAD } wire_error;
+wire_error wire_one(void);"'
+check "paths: errors that are returned in a way of their own" pass "" \
+    "$returns"' && policy "arch_policy(GLOBAL ERROR_STYLE RETURNS *_stage WARN)
+arch_policy(PATHS audio/* ERROR_STYLE RETURNS audio_error WARN BECAUSE b)"' \
+    "audio_one returns audio_stage, but audio should return audio_error for errors" \
+    "wire_one returns wire_error, but wire should return *_stage for errors" \
+    "!audio_four returns" LAST
+check "paths: an error style that only a PATHS policy has" pass "" \
+    "$returns"' && policy "arch_policy(PATHS audio/* ERROR_STYLE RETURNS *_stage WARN)"' \
+    "audio_four returns audio_error, but audio should return *_stage for errors" \
+    "!wire_one returns" LAST
+check "paths: an error style that a PATHS policy turns off" pass "" \
+    "$returns"' && policy "arch_policy(GLOBAL ERROR_STYLE RETURNS *_stage WARN)
+arch_policy(PATHS audio/* ERROR_STYLE OFF BECAUSE b)"' \
+    "wire_one returns wire_error, but wire should return *_stage for errors" \
+    "!audio_four returns" LAST
+
+check "paths: looser without a reason" configure "" \
+    'policy "arch_policy(PATHS audio/* MAX_FUNCTION_LINES 99 FAIL)"' \
+    "arch_policy(PATHS audio/* MAX_FUNCTION_LINES) is looser than what applies to audio, so it needs BECAUSE"
+check "paths: looser than what is FINAL" configure "" \
+    'policy "arch_policy(GLOBAL MAX_FUNCTION_LINES 50 FAIL FINAL)
+arch_policy(PATHS app/* MAX_FUNCTION_LINES 99 FAIL BECAUSE b)"' \
+    "arch_policy(PATHS app/* MAX_FUNCTION_LINES) is looser than what applies to app, which is FINAL with arch_policy(GLOBAL MAX_FUNCTION_LINES)"
+check "paths: looser than what a FINAL policy was tightened to" configure "" \
+    'policy "arch_policy(GLOBAL MAX_FUNCTION_LINES 50 FAIL FINAL)
+arch_policy(SUBSYSTEM audio MAX_FUNCTION_LINES 30 FAIL)
+arch_policy(PATHS audio/src/* MAX_FUNCTION_LINES 40 FAIL BECAUSE b)"' \
+    "which is FINAL with arch_policy(GLOBAL MAX_FUNCTION_LINES)"
+check "paths: looser than a wider pattern" configure "" \
+    'policy "arch_policy(PATHS audio/* MAX_FUNCTION_LINES 30 FAIL)
+arch_policy(PATHS audio/src/* MAX_FUNCTION_LINES 40 FAIL)"' \
+    "arch_policy(PATHS audio/src/* MAX_FUNCTION_LINES) is looser than what applies to audio, so it needs BECAUSE"
+check "paths: looser than a FINAL wider pattern" configure "" \
+    'policy "arch_policy(PATHS audio/* MAX_FUNCTION_LINES 30 FAIL FINAL)
+arch_policy(PATHS audio/src/* MAX_FUNCTION_LINES 40 FAIL BECAUSE b)"' \
+    "which is FINAL with arch_policy(PATHS audio/* MAX_FUNCTION_LINES)"
+check "paths: looser where nothing is" configure "" \
+    'policy "arch_policy(PATHS nothing/* MAX_FUNCTION_LINES OFF)"' \
+    "arch_policy(PATHS nothing/* MAX_FUNCTION_LINES) is looser than what applies more widely, so it needs BECAUSE"
+check "paths: other patterns without a reason" configure "" \
+    'policy "arch_policy(GLOBAL FILE_NAMES * WARN)
+arch_policy(PATHS audio/* FILE_NAMES audio* WARN)"' \
+    "FILE_NAMES) isn't the same as what applies to audio, so it needs BECAUSE"
+check "paths: looser than the global one but stricter than its subsystem" pass "" \
+    'policy "arch_policy(SUBSYSTEM audio MAX_FUNCTION_LINES 100 FAIL BECAUSE a)
+arch_policy(PATHS audio/* MAX_FUNCTION_LINES 80 FAIL)"' "!error:"
+
+check "paths: a rule about a whole subsystem" configure "" \
+    'policy "arch_policy(PATHS audio/* MAX_PUBLIC_FUNCTIONS 9 WARN)"' \
+    "arch_policy(PATHS audio/* MAX_PUBLIC_FUNCTIONS): MAX_PUBLIC_FUNCTIONS is about a subsystem as a whole, so it can't be for PATHS. These can: MAX_FUNCTION_LINES"
+check "paths: a rule about who may use what" configure "" \
+    'policy "arch_policy(PATHS audio/* MAY_NOT_USE std_io FAIL)"' \
+    "MAY_NOT_USE is about who may use what, so it can't be for PATHS"
+check "paths: the same policy twice" configure "" \
+    'policy "arch_policy(PATHS audio/* MAX_FUNCTION_LINES 9 FAIL)
+arch_policy(PATHS ./audio/* MAX_FUNCTION_LINES 8 FAIL)"' \
+    "arch_policy(PATHS audio/* MAX_FUNCTION_LINES) has already been set"
+check "paths: two patterns" configure "" \
+    'policy "arch_policy(PATHS audio/* wire/* HIDDEN_STATE FAIL)"' "PATHS takes one pattern"
+check "paths: a star in the middle" configure "" \
+    'policy "arch_policy(PATHS audio/*.c HIDDEN_STATE FAIL)"' "a pattern can only have * at its end"
+check "paths: a pattern outside the project" configure "" \
+    'policy "arch_policy(PATHS ../* HIDDEN_STATE FAIL)"' "a pattern is relative to the project"
+check "paths: a directory as a pattern" configure "" \
+    'policy "arch_policy(PATHS audio/ HIDDEN_STATE FAIL)"' "write audio/* for what is in it"
+
 # ---- Mistakes in the declarations --------------------------------------------
 
 check "names without a pattern" configure "" \
@@ -1898,18 +2343,4 @@ if [[ "the reference" == *"$only"* ]]; then
     : > "$work/$count/problem"
 fi
 
-wait
-failed=0
-for ((number = 1; number <= count; number++)); do
-    dir="$work/$number"
-    if [[ ! -e $dir/passed ]]; then
-        failed=$((failed + 1))
-        echo "FAIL $(< "$dir/name"): $(< "$dir/problem")"
-        tail -n 25 "$dir/output" | sed 's/^/    /'
-    fi
-done
-if ((failed > 0)); then
-    echo "$failed of $count architecture cases failed"
-    exit 1
-fi
-echo "PASS architecture ($count cases)"
+finish

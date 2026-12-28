@@ -1,6 +1,6 @@
 # Checks that docs/architecture.md and the comment of arch_preset() have every rule, with
 # the level and limit that it has always and in the preset. The first one also has to say
-# which language each is for.
+# which language each is for, and which rules hold outside subsystems.
 #
 # usage: cmake -P test/check_architecture_docs.cmake
 cmake_policy(VERSION 3.24)
@@ -56,6 +56,18 @@ foreach(RULE IN LISTS _ARCH_USE_RULES)
         string(APPEND PROBLEMS "docs/architecture.md needs a row for ${RULE}, with C, C++ or C/C++\n")
     endif()
 endforeach()
+string(REGEX MATCH "\n### What holds outside subsystems\n.*\nThe other rules need a boundary" ANYWHERE "${DOCS}")
+string(REGEX MATCHALL "`[A-Z_]+`" NAMED "${ANYWHERE}")
+string(REPLACE "`" "" NAMED "${NAMED}")
+# The sentences around the list name no rules.
+list(FILTER NAMED EXCLUDE REGEX "^(GLOBAL|SUBSYSTEM|GROUP)$")
+list(SORT NAMED)
+set(ANYWHERE_RULES ${_ARCH_ANYWHERE_RULES})
+list(SORT ANYWHERE_RULES)
+if(NOT "${NAMED}" STREQUAL "${ANYWHERE_RULES}")
+    list(JOIN ANYWHERE_RULES ", " ANYWHERE_RULES)
+    string(APPEND PROBLEMS "docs/architecture.md has to name these rules under \"What holds outside subsystems\": ${ANYWHERE_RULES}\n")
+endif()
 if(NOT "${PROBLEMS}" STREQUAL "")
     message(FATAL_ERROR "${PROBLEMS}")
 endif()

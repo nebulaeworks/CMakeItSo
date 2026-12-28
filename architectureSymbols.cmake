@@ -1,8 +1,8 @@
 # The part of architecture.cmake that looks at what the subsystems define, use and
 # offer, with cmake -P:
 #
-#   CHECK=symbols  who uses whose functions and variables, from what
-#                  architectureRun.cmake has kept for each file
+#   CHECK=symbols  who uses whose functions and variables, and which files do so in a
+#                  loop, from what architectureRun.cmake has kept for each file
 #   CHECK=api      what the headers of the subsystem NAME offer, from ctags
 #   CHECK=link     runs the command after --, which links the subsystem NAME alone
 #
@@ -20,6 +20,7 @@ cmake_policy(VERSION 3.24)
 if(NOT COMMAND _arch_find_notes)
     include("${CMAKE_CURRENT_LIST_DIR}/architectureCheck.cmake")
 endif()
+include("${CMAKE_CURRENT_LIST_DIR}/fileLoops.cmake")
 
 # Keeps the caller's FOUND in FILE, and prints the errors in it. Makes STAMP if there
 # are none that stop the build, and stops otherwise.
@@ -250,6 +251,220 @@ macro(check_reach NUMBER)
     endforeach()
 endmacro()
 
+# ---- Loops of files ----------------------------------------------------------
+
+# Sets OUT_VAR to what module_of() says about FILE, by its path in the project, so that
+# where the project is doesn't matter.
+function(find_module_path OUT_VAR FILE)
+    cmake_path(RELATIVE_PATH FILE BASE_DIRECTORY "${SOURCE_DIR}")
+    module_of(FOUND "/${FILE}")
+    set(${OUT_VAR} "${FOUND}" PARENT_SCOPE)
+endfunction()
+
+# Sets OUT_VAR to the module that HEADER is part of, or to nothing if it is part of none.
+function(find_header_module OUT_VAR HEADER)
+    classify(OWNER IGNORED "${HEADER}")
+    find_module_path(MODULE_PATH "${HEADER}")
+    set(FOUND "${OWNER}:${MODULE_PATH}")
+    if(NOT FOUND IN_LIST MODULES)
+        set(FOUND "")
+        # Several owners have files where it is, so its source says whose it is.
+        list(LENGTH "MODULES_AT_${MODULE_PATH}" COUNT)
+        if("${OWNER}" MATCHES "^[*]?$" AND COUNT EQUAL 1)
+            set(FOUND "${MODULES_AT_${MODULE_PATH}}")
+        endif()
+    endif()
+    set(${OUT_VAR} "${FOUND}" PARENT_SCOPE)
+endfunction()
+
+# Keeps that the module FROM uses TO, as WHAT in IN_FILE shows. Only NO_LOOPS is about
+# subsystems that use each other.
+macro(keep_use)
+    set(OWNER "${OWNER_OF_MODULE_${FROM}}")
+    set(TO_OWNER "${OWNER_OF_MODULE_${TO}}")
+    if(NOT "${TO}" STREQUAL "" AND NOT "${TO}" STREQUAL "${FROM}"
+       AND ("${OWNER}" STREQUAL "${TO_OWNER}" OR NOT OWNER IN_LIST SUBSYSTEMS
+            OR NOT TO_OWNER IN_LIST SUBSYSTEMS))
+        list(APPEND "USES_${FROM}" "${TO}")
+        if(NOT DEFINED "SHOWN_IN_${FROM}>${TO}")
+            set("SHOWN_IN_${FROM}>${TO}" "${IN_FILE}")
+            set("SHOWN_BY_${FROM}>${TO}" "${WHAT}")
+        endif()
+    endif()
+endmacro()
+
+# A C source uses what has the symbols that it needs. Of several that have one, it is the
+# one with the same owner.
+macro(find_symbol_uses)
+    set(IN_FILE "${USER}")
+    foreach(WHAT IN LISTS "NEEDS_${USER}")
+        set(DEFINERS ${DEFINERS_${WHAT}})
+        set(OWN)
+        foreach(DEFINER IN LISTS DEFINERS)
+            if("${SUBSYSTEM_${DEFINER}}" STREQUAL "${SUBSYSTEM_${USER}}")
+                list(APPEND OWN "${DEFINER}")
+            endif()
+        endforeach()
+        if(OWN)
+            set(DEFINERS ${OWN})
+        endif()
+        list(LENGTH DEFINERS COUNT)
+        if(COUNT EQUAL 1)
+            set(TO "${MODULE_OF_${DEFINERS}}")
+            keep_use()
+        endif()
+    endforeach()
+endmacro()
+
+# A C++ source uses what it includes the headers of, itself or in its own header.
+macro(find_include_uses)
+    set(OWN_FILES "${USER}")
+    foreach(HEADER IN LISTS "OPENED_${USER}")
+        if(NOT DEFINED "MODULE_OF_${HEADER}")
+            find_header_module("MODULE_OF_${HEADER}" "${HEADER}")
+        endif()
+        if("${MODULE_OF_${HEADER}}" STREQUAL "${FROM}")
+            list(APPEND OWN_FILES "${HEADER}")
+        endif()
+    endforeach()
+    foreach(IN_FILE IN LISTS OWN_FILES)
+        find_included(INCLUDED "${IN_FILE}" ${OPENED_${USER}})
+        foreach(HEADER IN LISTS INCLUDED)
+            set(TO "${MODULE_OF_${HEADER}}")
+            cmake_path(GET HEADER FILENAME WHAT)
+            keep_use()
+        endforeach()
+    endforeach()
+endmacro()
+
+# Sets NAMES_<module> in the caller to what the modules after it are called: by their
+# file names, or by their paths if two of those are the same.
+function(find_loop_names)
+    set(NAMES)
+    foreach(MODULE IN LISTS ARGN)
+        list(GET "SOURCES_${MODULE}" 0 FILE)
+        cmake_path(GET FILE FILENAME NAME)
+        list(APPEND NAMES "${NAME}")
+        set("NAMES_${MODULE}" "${NAME}")
+    endforeach()
+    set(DIFFERENT ${NAMES})
+    list(REMOVE_DUPLICATES DIFFERENT)
+    foreach(MODULE IN LISTS ARGN)
+        if(NOT "${NAMES}" STREQUAL "${DIFFERENT}")
+            list(GET "SOURCES_${MODULE}" 0 FILE)
+            cmake_path(RELATIVE_PATH FILE BASE_DIRECTORY "${SOURCE_DIR}"
+                OUTPUT_VARIABLE "NAMES_${MODULE}")
+        endif()
+        set("NAMES_${MODULE}" "${NAMES_${MODULE}}" PARENT_SCOPE)
+    endforeach()
+endfunction()
+
+# Adds the record of the loop that the module FIRST is in to FOUND.
+function(add_loop_record FIRST)
+    set(LOOP ${LOOP_${FIRST}})
+    find_loop_names(${LOOP})
+    set(VALUE)
+    set(PARTS)
+    set(NEXT "")
+    foreach(MEMBER IN LISTS LOOP)
+        set(USED_NAMES)
+        foreach(USED IN LISTS "USES_${MEMBER}")
+            if(USED IN_LIST LOOP)
+                list(APPEND USED_NAMES "${NAMES_${USED}}")
+                if("${MEMBER}" STREQUAL "${FIRST}" AND "${NEXT}" STREQUAL "")
+                    set(NEXT "${USED}")
+                endif()
+            endif()
+        endforeach()
+        list(JOIN USED_NAMES " and " USED_NAMES)
+        list(APPEND PARTS "${NAMES_${MEMBER}} uses ${USED_NAMES}")
+        list(APPEND VALUE "${NAMES_${MEMBER}}")
+    endforeach()
+    list(LENGTH LOOP COUNT)
+    list(JOIN PARTS ", " PARTS)
+    list(JOIN VALUE ", " VALUE)
+
+    # Where FIRST uses the next one.
+    set(SHOWN "SHOWN_IN_${FIRST}>${NEXT}")
+    set(FILE "${${SHOWN}}")
+    set(SHOWN "SHOWN_BY_${FIRST}>${NEXT}")
+    set(WHAT "${${SHOWN}}")
+    if("${FILE}" MATCHES "\\.c$")
+        find_place(PLACE "${FILE}" "${WHAT}")
+    else()
+        _arch_escape(WHAT "${WHAT}")
+        _arch_find_line(NUMBER IGNORED "${FILE}" "${WHAT}")
+        if(NUMBER EQUAL 0)
+            set(NUMBER 1)
+        endif()
+        cmake_path(RELATIVE_PATH FILE BASE_DIRECTORY "${SOURCE_DIR}" OUTPUT_VARIABLE PLACE)
+        string(APPEND PLACE ":${NUMBER}")
+    endif()
+
+    set(OWNER "${OWNER_OF_MODULE_${FIRST}}")
+    _arch_policy_in(POLICY "NO_FILE_LOOPS_${OWNER}" NO_FILE_LOOPS "${FILE}")
+    add_record(${POLICY} NO_FILE_LOOPS ${OWNER} "${VALUE}" "${PLACE}"
+        "${OWNER} has ${COUNT} files that use each other in a loop: ${PARTS}"
+        "none of them can be understood, tested or changed without the others."
+        "Move what they need of each other to a file of its own, which uses none of them."
+        "Have the caller pass in what is needed, such as a function to call."
+        "Merge them, if they are one thing.")
+    set(FOUND "${FOUND}" PARENT_SCOPE)
+endfunction()
+
+# Reports the source files that use each other in a loop, and adds the records to FOUND.
+# A module is the files of one owner that module_of() puts together. C says who uses whom
+# with symbols, and C++ with #include lines.
+function(check_file_loops)
+    set(IS_ON FALSE)
+    foreach(OWNER IN LISTS OWNERS)
+        if(NOT "${NO_FILE_LOOPS_${OWNER}_LEVEL}" MATCHES "^(OFF)?$")
+            set(IS_ON TRUE)
+        endif()
+    endforeach()
+    if(NOT IS_ON AND "${PATHS_FOR_NO_FILE_LOOPS}" STREQUAL "")
+        return()
+    endif()
+
+    set(MODULES)
+    foreach(FILE IN LISTS FILES)
+        find_module_path(MODULE_PATH "${FILE}")
+        set(MODULE "${SUBSYSTEM_${FILE}}:${MODULE_PATH}")
+        if(NOT MODULE IN_LIST MODULES)
+            list(APPEND MODULES "${MODULE}")
+            list(APPEND "MODULES_AT_${MODULE_PATH}" "${MODULE}")
+        endif()
+        list(APPEND "SOURCES_${MODULE}" "${FILE}")
+        set("OWNER_OF_MODULE_${MODULE}" "${SUBSYSTEM_${FILE}}")
+        set("MODULE_OF_${FILE}" "${MODULE}")
+        foreach(SYMBOL IN LISTS "DEFINES_${FILE}")
+            list(APPEND "DEFINERS_${SYMBOL}" "${FILE}")
+        endforeach()
+    endforeach()
+    list(SORT MODULES)
+
+    foreach(USER IN LISTS FILES)
+        set(FROM "${MODULE_OF_${USER}}")
+        if("${USER}" MATCHES "\\.c$")
+            find_symbol_uses()
+        else()
+            find_include_uses()
+        endif()
+    endforeach()
+    foreach(MODULE IN LISTS MODULES)
+        list(REMOVE_DUPLICATES "USES_${MODULE}")
+        list(SORT "USES_${MODULE}")
+    endforeach()
+
+    find_loops(${MODULES})
+    foreach(FIRST IN LISTS LOOPS)
+        add_loop_record("${FIRST}")
+    endforeach()
+    set(FOUND "${FOUND}" PARENT_SCOPE)
+endfunction()
+
+# ---- Putting the objects together --------------------------------------------
+
 macro(symbols)
     include("${SETTINGS}")
     include("${DIR}/headers.cmake")
@@ -258,6 +473,18 @@ macro(symbols)
     list(SORT RECORDS)
     foreach(RECORD IN LISTS RECORDS)
         include("${RECORD}")
+    endforeach()
+    # Several targets can compile a file.
+    list(REMOVE_DUPLICATES FILES)
+
+    set(FOUND "")
+    check_file_loops()
+    # The rest is only about who uses what among the subsystems.
+    foreach(FILE IN LISTS FILES)
+        if("${SUBSYSTEM_${FILE}}" IN_LIST OUTSIDE)
+            set("NEEDS_${FILE}" "")
+            set("DEFINES_${FILE}" "")
+        endif()
     endforeach()
 
     set(UNREADABLE)
@@ -275,7 +502,6 @@ macro(symbols)
         endforeach()
     endforeach()
 
-    set(FOUND "")
     foreach(USER IN LISTS FILES)
         set(OWNER "${SUBSYSTEM_${USER}}")
         foreach(SYMBOL IN LISTS "NEEDS_${USER}")

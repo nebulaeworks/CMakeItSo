@@ -9,6 +9,11 @@
 # The order of add_subsystem(), arch_group() and arch_policy() doesn't matter, as
 # the policies are applied once the whole project has been read.
 #
+# The rules that are about the code itself hold for all of the project's own code,
+# also outside subsystems and in a project without any (see _ARCH_ANYWHERE_RULES).
+# A policy for a subsystem or group replaces the global one there. The other rules
+# need a boundary, so they are only for subsystems.
+#
 # Policies are only enforced for the top-level project, so they can't break the
 # build of a project that uses this one as a dependency. That project's
 # subsystems are still built. The top-level project has to be in a Git
@@ -72,6 +77,7 @@ set(_ARCH_CHECKER "${CMAKE_CURRENT_LIST_DIR}/architectureCheck.cmake")
 set(_ARCH_SYMBOL_CHECKER "${CMAKE_CURRENT_LIST_DIR}/architectureSymbols.cmake")
 set(_ARCH_FUNCTION_CHECKER "${CMAKE_CURRENT_LIST_DIR}/architectureFunctions.cmake")
 set(_ARCH_FILE_CHECKER "${CMAKE_CURRENT_LIST_DIR}/architectureFiles.cmake")
+set(_ARCH_LOOP_FINDER "${CMAKE_CURRENT_LIST_DIR}/fileLoops.cmake")
 set(_ARCH_PAGE_WRITER "${CMAKE_CURRENT_LIST_DIR}/architecturePage.cmake")
 include("${_ARCH_CHECKER}")
 
@@ -79,7 +85,8 @@ include("${_ARCH_CHECKER}")
 # one value apply to a subsystem with the value that is set most narrowly. The
 # others add up, as each names who may use what.
 set(_ARCH_VALUE_RULES UNDECLARED_DEPENDENCY PRIVATE_HEADER PARENT_INCLUDE UNOWNED_HEADER
-    NO_LOOPS SELF_CONTAINED_HEADERS HEADERS_COMPILE_AS_CXX MAX_DEPENDENCIES NEW_DEPENDENCY
+    NO_LOOPS NO_FILE_LOOPS SELF_CONTAINED_HEADERS HEADERS_COMPILE_AS_CXX MAX_DEPENDENCIES
+    NEW_DEPENDENCY
     NEW_SUBSYSTEM CALL_WITHOUT_HEADER WRITABLE_GLOBAL HIDDEN_STATE LINKS_ALONE
     MAX_PUBLIC_FUNCTIONS MAX_API_DENSITY API_GROWTH UNUSED_API
     MAX_FUNCTION_LINES MAX_FUNCTION_COMPLEXITY MAX_FUNCTION_NESTING MAX_FUNCTION_PARAMETERS
@@ -113,12 +120,13 @@ set(_ARCH_CLASS_RULES ${_ARCH_FUNCTION_RULES} MAX_CLASS_LINES MAX_CLASS_METHODS
 set(_ARCH_PROJECT_RULES NEW_DEPENDENCY NEW_SUBSYSTEM CALL_WITHOUT_HEADER LINKS_ALONE
     MAX_PUBLIC_FUNCTIONS MAX_API_DENSITY API_GROWTH UNUSED_API ${_ARCH_CLASS_RULES}
     COULD_BE_PRIVATE ONLY_USED_BY_ONE_CLASS BELONGS_ELSEWHERE
-    MAX_COPIED_LINES REPEATED_DEFINITION UNDOCUMENTED_API ${_ARCH_PATTERN_RULES})
+    MAX_COPIED_LINES REPEATED_DEFINITION UNDOCUMENTED_API NO_FILE_LOOPS
+    ${_ARCH_PATTERN_RULES})
 # Which tool each needs: objdump, ctags for headers, clang-tidy, clang-query with ctags
 # for fields, calls, results and new, and ctags for types and namespaces. Those about
 # files need none, except for one that needs ctags. SWAPPABLE_PARAMETERS needs clang-tidy
 # and ctags, and ERROR_STYLE clang-query if it has THROWS.
-set(_ARCH_SYMBOL_RULES CALL_WITHOUT_HEADER WRITABLE_GLOBAL HIDDEN_STATE)
+set(_ARCH_SYMBOL_RULES CALL_WITHOUT_HEADER WRITABLE_GLOBAL HIDDEN_STATE NO_FILE_LOOPS)
 set(_ARCH_API_RULES MAX_PUBLIC_FUNCTIONS MAX_API_DENSITY API_GROWTH UNUSED_API
     UNDOCUMENTED_API PUBLIC_NAMES PUBLIC_CONSTANT_NAMES)
 set(_ARCH_FILE_RULES MAX_COPIED_LINES REPEATED_DEFINITION FILE_NAMES SOURCE_PATHS
@@ -134,12 +142,22 @@ set(_ARCH_TYPE_RULES MAX_CLASS_LINES MAX_CLASS_METHODS MAX_CLASS_FIELDS
     MAX_INHERITANCE_DEPTH BOOLEAN_PARAMETER PUBLIC_FIELDS SINGLE_IMPLEMENTATION OWN_NAMESPACE
     ERROR_STYLE UNDOCUMENTED_POINTER)
 
+# The rules that also hold for the code outside subsystems, as they are about the
+# code itself. The others need a boundary.
+set(_ARCH_ANYWHERE_RULES MAX_FUNCTION_LINES MAX_FUNCTION_COMPLEXITY MAX_ROUTING_COMPLEXITY
+    MAX_FUNCTION_NESTING MAX_FUNCTION_PARAMETERS MAX_CLASS_LINES MAX_CLASS_METHODS
+    MAX_CLASS_FIELDS MAX_INHERITANCE_DEPTH WRITABLE_GLOBAL HIDDEN_STATE RAW_OWNERSHIP
+    UNDOCUMENTED_POINTER COULD_BE_PRIVATE ONLY_USED_BY_ONE_CLASS BOOLEAN_PARAMETER
+    SWAPPABLE_PARAMETERS SINGLE_IMPLEMENTATION ERROR_STYLE MAX_COPIED_LINES
+    REPEATED_DEFINITION FILE_NAMES SOURCE_PATHS PARENT_INCLUDE NO_FILE_LOOPS)
+
 # What add_subsystem() stands for without any policies, written as after a rule's name.
 set(_ARCH_DEFAULT_UNDECLARED_DEPENDENCY FAIL)
 set(_ARCH_DEFAULT_PRIVATE_HEADER FAIL)
 set(_ARCH_DEFAULT_PARENT_INCLUDE FAIL)
 set(_ARCH_DEFAULT_UNOWNED_HEADER WARN)
 set(_ARCH_DEFAULT_NO_LOOPS FAIL)
+set(_ARCH_DEFAULT_NO_FILE_LOOPS OFF)
 set(_ARCH_DEFAULT_SELF_CONTAINED_HEADERS FAIL)
 set(_ARCH_DEFAULT_HEADERS_COMPILE_AS_CXX OFF)
 set(_ARCH_DEFAULT_MAX_DEPENDENCIES OFF)
@@ -183,7 +201,7 @@ set(_ARCH_PRESET_recommended
     HIDDEN_STATE=WARN LINKS_ALONE=WARN NEW_DEPENDENCY=WARN NEW_SUBSYSTEM=WARN
     UNDOCUMENTED_API=WARN MAX_COPIED_LINES=10=WARN MAX_PUBLIC_FUNCTIONS=15=WARN=25=FAIL
     MAX_ROUTING_COMPLEXITY=50%=WARN COULD_BE_PRIVATE=WARN IGNORABLE_RESULT=WARN
-    OWN_NAMESPACE=WARN RAW_OWNERSHIP=WARN
+    OWN_NAMESPACE=WARN RAW_OWNERSHIP=WARN NO_FILE_LOOPS=WARN
     REPEATED_DEFINITION=INFO UNUSED_API=INFO API_GROWTH=INFO EXPOSED_LIBRARY=INFO
     BOOLEAN_PARAMETER=INFO SINGLE_IMPLEMENTATION=INFO FOREIGN_WRITE=INFO
     ONLY_USED_BY_ONE_CLASS=INFO BELONGS_ELSEWHERE=INFO SWAPPABLE_PARAMETERS=INFO
@@ -219,7 +237,7 @@ foreach(_ARCH_NAME RUNNER CHECKER SEPARATOR TOOLS NOTES
         SYMBOL_RULES API_RULES STD_GROUPS FUNCTION_CHECKER FUNCTION_RULES CLASS_RULES
         CLANG_RULES FIELD_RULES CALL_RULES RESULT_RULES OWNER_RULES LEVEL_KEYS
         DEFAULT_HELPERS TYPE_RULES PATTERNS_IGNORABLE_RESULT PATTERNS_OWN_NAMESPACE
-        FILE_CHECKER FILE_RULES
+        FILE_CHECKER FILE_RULES LOOP_FINDER
         PATTERN_RULES PRESETS PRESET_recommended PAGE_WRITER)
     set(_ARCH_${_ARCH_NAME} "${_ARCH_${_ARCH_NAME}}" CACHE INTERNAL "")
 endforeach()
@@ -538,7 +556,8 @@ endfunction()
 #     [INSTEAD <text>]
 #     [FINAL]
 # )
-#   <scope>  GLOBAL, GROUP <name>, SUBSYSTEM <name>, CLASS <name> or FUNCTION <name>
+#   <scope>  GLOBAL, GROUP <name>, SUBSYSTEM <name>, PATHS <pattern>, CLASS <name> or
+#            FUNCTION <name>
 #   <level>  FAIL  stops the build. Fix the code, or change the policy
 #            WARN  is listed at the end of every build, to be fixed or justified
 #            INFO  is only counted
@@ -645,6 +664,12 @@ endfunction()
 #                              of one class do
 #   BELONGS_ELSEWHERE          a public or shared function that only one other subsystem
 #                              calls, though several depend on the one that has it
+#   NO_FILE_LOOPS              source files that use each other in a loop. A source and
+#                              the header of the same name count as one, if their paths
+#                              only differ after /src/ or /include/. C goes by the
+#                              symbols, and C++ by the #include lines. A loop through
+#                              several subsystems is what NO_LOOPS is about, so this
+#                              one leaves it out
 #   REPEATED_DEFINITION        a type or constant that another file in the subsystems
 #                              defines as well, with the same name and contents. So is a
 #                              type that has at least half of its fields in common, and
@@ -685,6 +710,15 @@ endfunction()
 # wins, and the strictest group if a subsystem is in several. A narrower policy
 # can always be stricter, but needs BECAUSE to be looser. So does a GLOBAL one that is
 # looser than what holds without it.
+#
+# PATHS is for the files that match <pattern>, in subsystems or outside them. It is
+# relative to the project, and names a file, or ends in *, which stands for anything, also
+# a /. Only the rules that hold outside subsystems can be set like this, as the others are
+# about a subsystem as a whole, or about who may use what. Of several patterns the longest
+# wins, over SUBSYSTEM as well. A looser one needs BECAUSE, compared with each subsystem
+# that it can match files of, and with wider patterns:
+#
+#   arch_policy(PATHS test/* MAX_FUNCTION_LINES OFF BECAUSE "a test is one long scenario")
 #
 # These can also be for one FUNCTION, or for one CLASS and all its methods:
 # MAX_FUNCTION_..., MAX_ROUTING_COMPLEXITY, BOOLEAN_PARAMETER, SWAPPABLE_PARAMETERS,
@@ -734,10 +768,19 @@ function(arch_policy SCOPE)
     endif()
     set(REST ${ARGN})
     set(NAME "")
-    if("${SCOPE}" MATCHES "^(GROUP|SUBSYSTEM|CLASS|FUNCTION)$")
+    if("${SCOPE}" MATCHES "^(GROUP|SUBSYSTEM|PATHS|CLASS|FUNCTION)$")
         list(POP_FRONT REST NAME)
     elseif(NOT "${SCOPE}" STREQUAL "GLOBAL")
-        message(FATAL_ERROR "arch_policy(${SCOPE}): the scope has to be GLOBAL, or GROUP, SUBSYSTEM, CLASS or FUNCTION with a name")
+        message(FATAL_ERROR "arch_policy(${SCOPE}): the scope has to be GLOBAL, or GROUP, SUBSYSTEM, PATHS, CLASS or FUNCTION with a name")
+    endif()
+    if("${SCOPE}" STREQUAL "PATHS")
+        string(REGEX REPLACE "^([.]/)+" "" NAME "${NAME}")
+        set(NEXT "")
+        # A list that only has OFF is false to if(), so compare the text.
+        if(NOT "${REST}" STREQUAL "")
+            list(GET REST 0 NEXT)
+        endif()
+        _arch_check_pattern("arch_policy(PATHS ${NAME})" "${NAME}" "${NEXT}")
     endif()
     list(POP_FRONT REST RULE)
     string(REPLACE ";" " " CALL "arch_policy(${SCOPE};${NAME};${RULE})")
@@ -746,6 +789,13 @@ function(arch_policy SCOPE)
         list(JOIN _ARCH_VALUE_RULES " " KNOWN)
         list(JOIN _ARCH_USE_RULES " " KNOWN_USE)
         message(FATAL_ERROR "${CALL}: there is no such rule. There are: ${KNOWN} ${KNOWN_USE}")
+    elseif("${SCOPE}" STREQUAL "PATHS" AND NOT "${RULE}" IN_LIST _ARCH_ANYWHERE_RULES)
+        set(ABOUT "a subsystem as a whole")
+        if("${RULE}" IN_LIST _ARCH_USE_RULES)
+            set(ABOUT "who may use what")
+        endif()
+        list(JOIN _ARCH_ANYWHERE_RULES " " KNOWN)
+        message(FATAL_ERROR "${CALL}: ${RULE} is about ${ABOUT}, so it can't be for PATHS. These can: ${KNOWN}")
     elseif("${RULE}" IN_LIST _ARCH_GLOBAL_RULES AND NOT "${SCOPE}" STREQUAL "GLOBAL")
         message(FATAL_ERROR "${CALL}: ${RULE} can only be GLOBAL")
     elseif("${RULE}" IN_LIST _ARCH_SCOPED_RULES AND "${SCOPE}" STREQUAL "GLOBAL")
@@ -873,6 +923,8 @@ function(arch_policy SCOPE)
         _arch_find_place(PLACE arch_policy "${SCOPE}[ \t\n]+${PATTERN}[ \t\n]+${RULE}")
         _arch_set("POLICY_${NUMBER}_PLACE" "${PLACE}")
         _arch_append(NARROW_POLICIES ${NUMBER})
+    elseif("${SCOPE}" STREQUAL "PATHS")
+        _arch_append(PATH_POLICIES ${NUMBER})
     endif()
     _arch_start()
 endfunction()
@@ -917,7 +969,8 @@ endfunction()
 #   FAIL  WRITABLE_GLOBAL, MAX_PUBLIC_FUNCTIONS 25
 #   WARN  HIDDEN_STATE, LINKS_ALONE, NEW_DEPENDENCY, NEW_SUBSYSTEM, UNDOCUMENTED_API,
 #         MAX_COPIED_LINES 10, MAX_PUBLIC_FUNCTIONS 15, MAX_ROUTING_COMPLEXITY 50%,
-#         COULD_BE_PRIVATE, IGNORABLE_RESULT, OWN_NAMESPACE, RAW_OWNERSHIP
+#         COULD_BE_PRIVATE, IGNORABLE_RESULT, OWN_NAMESPACE, RAW_OWNERSHIP,
+#         NO_FILE_LOOPS
 #   INFO  REPEATED_DEFINITION, UNUSED_API, API_GROWTH, EXPOSED_LIBRARY,
 #         BOOLEAN_PARAMETER, SINGLE_IMPLEMENTATION, FOREIGN_WRITE,
 #         ONLY_USED_BY_ONE_CLASS, BELONGS_ELSEWHERE, SWAPPABLE_PARAMETERS,
@@ -1310,7 +1363,8 @@ function(_arch_find_values SUBSYSTEM)
             set(WIDE_HELPERS ${_ARCH_DEFAULT_HELPERS})
         endif()
         set(NUMBER "")
-        set(IS_FINAL FALSE)
+        # A FINAL policy of a wider scope, whether or not it is the one that holds.
+        set(FINAL_NUMBER "")
         set(CANDIDATES_GLOBAL "GLOBAL_")
         set(CANDIDATES_GROUP)
         set(CANDIDATES_SUBSYSTEM)
@@ -1326,10 +1380,15 @@ function(_arch_find_values SUBSYSTEM)
         endif()
         foreach(SCOPE GLOBAL GROUP SUBSYSTEM)
             set(BEST "")
+            set(SCOPE_FINAL "")
             foreach(CANDIDATE IN LISTS CANDIDATES_${SCOPE})
                 _arch_get(FOUND "SET_${CANDIDATE}_${RULE}")
                 if(NOT FOUND)
                     continue()
+                endif()
+                _arch_get(FOUND_FINAL "POLICY_${FOUND}_FINAL")
+                if(FOUND_FINAL)
+                    set(SCOPE_FINAL ${FOUND})
                 endif()
                 foreach(KEY IN LISTS _ARCH_LEVEL_KEYS)
                     _arch_get(NEW_${KEY} "POLICY_${FOUND}_${KEY}")
@@ -1351,9 +1410,9 @@ function(_arch_find_values SUBSYSTEM)
                     if("${RULE}" IN_LIST _ARCH_PATTERN_RULES)
                         set(IS_LOOSER_THAN "isn't the same as")
                     endif()
-                    if(IS_FINAL)
-                        _arch_get(WIDER "POLICY_${NUMBER}_CALL")
-                        message(FATAL_ERROR "${CALL} ${IS_LOOSER_THAN} ${WIDER}, which is FINAL")
+                    if(FINAL_NUMBER)
+                        _arch_get(FINAL_CALL "POLICY_${FINAL_NUMBER}_CALL")
+                        message(FATAL_ERROR "${CALL} ${IS_LOOSER_THAN} what applies to ${SUBSYSTEM}, which is FINAL with ${FINAL_CALL}")
                     elseif("${BECAUSE}" STREQUAL "")
                         message(FATAL_ERROR "${CALL} ${IS_LOOSER_THAN} what applies more widely, so it needs BECAUSE")
                     endif()
@@ -1380,10 +1439,10 @@ function(_arch_find_values SUBSYSTEM)
                 foreach(KEY IN LISTS _ARCH_LEVEL_KEYS)
                     set(WIDE_${KEY} "${BEST_${KEY}}")
                 endforeach()
-                _arch_get(BEST_FINAL "POLICY_${BEST}_FINAL")
-                if(BEST_FINAL)
-                    set(IS_FINAL TRUE)
-                endif()
+            endif()
+            # Only now, as the policies of one scope don't bind each other.
+            if(NOT "${SCOPE_FINAL}" STREQUAL "")
+                set(FINAL_NUMBER ${SCOPE_FINAL})
             endif()
             # The preset leaves them out, so that a GLOBAL policy with others isn't looser.
             if("${WIDE_LIMIT}" STREQUAL "" AND NOT "${WIDE_LEVEL}" STREQUAL "OFF"
@@ -1399,7 +1458,13 @@ function(_arch_find_values SUBSYSTEM)
         endforeach()
         set(RULE_${RULE}_WHY "${BECAUSE}" PARENT_SCOPE)
         set(RULE_${RULE}_INSTEAD "${INSTEAD}" PARENT_SCOPE)
+        set(IS_FINAL FALSE)
+        if(FINAL_NUMBER)
+            set(IS_FINAL TRUE)
+        endif()
         set(RULE_${RULE}_IS_FINAL "${IS_FINAL}" PARENT_SCOPE)
+        _arch_get(FINAL_CALL "POLICY_${FINAL_NUMBER}_CALL")
+        set(RULE_${RULE}_FINAL_CALL "${FINAL_CALL}" PARENT_SCOPE)
     endforeach()
 endfunction()
 
@@ -1805,6 +1870,7 @@ endfunction()
 # to be checked again. New files don't need that.
 function(_arch_write_headers DIR)
     _arch_get(SUBSYSTEMS SUBSYSTEMS)
+    set(DIRS)
     set(TEXT "")
     set(PATHS)
     set(LISTED)
@@ -1845,16 +1911,36 @@ function(_arch_write_headers DIR)
             endforeach()
         endforeach()
     endforeach()
+    # A target outside subsystems has its files, and the directories that they are in or
+    # that it includes from, unless a subsystem has files there. Which of two such
+    # targets gets a directory doesn't matter, as the same policies hold for both.
+    set(OUTSIDE_PATHS)
+    foreach(TARGET IN LISTS OUTSIDE)
+        foreach(FILE IN LISTS OUTSIDE_FILES_${TARGET})
+            set("NEW_${FILE}" "${TARGET}|source")
+            list(APPEND OUTSIDE_PATHS "${FILE}")
+            string(APPEND TEXT "set([=====[OWNER_OF_${FILE}]=====] [=====[${TARGET}|source]=====])\n")
+        endforeach()
+        foreach(FILE_DIR IN LISTS OUTSIDE_DIRS_${TARGET})
+            # Below the project's own directory, anything could be someone else's.
+            if(NOT DEFINED "NEW_DIR_${FILE_DIR}" AND NOT "${FILE_DIR}" STREQUAL "${CMAKE_SOURCE_DIR}")
+                set("NEW_DIR_${FILE_DIR}" "${TARGET}")
+                list(APPEND DIRS "${FILE_DIR}")
+            endif()
+        endforeach()
+    endforeach()
     foreach(FILE_DIR IN LISTS DIRS)
         string(APPEND TEXT "set([=====[DIR_OWNER_${FILE_DIR}]=====] [=====[${NEW_DIR_${FILE_DIR}}]=====])\n")
     endforeach()
     string(APPEND TEXT "set(LISTED_HEADERS [=====[${LISTED}]=====])\n")
     string(APPEND TEXT "set(LISTED_FILES [=====[${PATHS}]=====])\n")
+    string(APPEND TEXT "set(OUTSIDE [=====[${OUTSIDE}]=====])\n")
+    string(APPEND TEXT "set(OUTSIDE_FILES [=====[${OUTSIDE_PATHS}]=====])\n")
 
     set(HAS_MOVED FALSE)
     if(EXISTS "${DIR}/headers.cmake")
         include("${DIR}/headers.cmake")
-        foreach(FILE IN LISTS LISTED_FILES)
+        foreach(FILE IN LISTS LISTED_FILES OUTSIDE_FILES)
             if(NOT "${OWNER_OF_${FILE}}" STREQUAL "${NEW_${FILE}}")
                 set(HAS_MOVED TRUE)
                 break()
@@ -2062,6 +2148,7 @@ function(_arch_add_symbols OUT_VAR SETTINGS DIR)
                 -DSTAMP=${DIR}/symbols.stamp
                 -P ${_ARCH_SYMBOL_CHECKER}
         DEPENDS ${OBJECTS} "${SETTINGS}" "${_ARCH_SYMBOL_CHECKER}" "${_ARCH_RUNNER}"
+                "${_ARCH_LOOP_FINDER}"
         COMMENT "Checking the architecture (symbols)"
         VERBATIM)
     add_custom_target(architecture-symbols DEPENDS "${DIR}/symbols.stamp")
@@ -2214,6 +2301,9 @@ function(_arch_add_functions OUT_VAR SETTINGS DIR)
         list(APPEND TARGETS ${TARGET})
         set_target_properties(${TARGET} PROPERTIES EXPORT_COMPILE_COMMANDS ON)
         get_target_property(SOURCES ${TARGET} SOURCES)
+        if("${TARGET}" IN_LIST OUTSIDE)
+            set(SOURCES "${OUTSIDE_SOURCES_${TARGET}}")
+        endif()
         foreach(SOURCE IN LISTS SOURCES)
             if(NOT "${SOURCE}" MATCHES "\\.(c|cc|cpp|cxx|c\\+\\+|C)$")
                 continue()
@@ -2251,10 +2341,15 @@ function(_arch_add_functions OUT_VAR SETTINGS DIR)
         COMMENT "Checking the architecture (functions and types)"
         VERBATIM)
     add_custom_target(architecture-functions DEPENDS "${DIR}/functions.stamp")
-    if(TARGETS)
-        add_dependencies(architecture-functions ${TARGETS})
-    endif()
+    # For generated headers. What isn't built by default stays that way.
+    _arch_find_targets(BUILT "${CMAKE_SOURCE_DIR}")
+    foreach(TARGET IN LISTS TARGETS)
+        if("${TARGET}" IN_LIST BUILT OR NOT "${TARGET}" IN_LIST OUTSIDE)
+            add_dependencies(architecture-functions ${TARGET})
+        endif()
+    endforeach()
     set(${OUT_VAR} architecture-functions PARENT_SCOPE)
+    set(MEASURED_RESULTS "${RESULTS}" PARENT_SCOPE)
 endfunction()
 
 # Adds the target architecture-files, which looks at what the files are called, where
@@ -2369,9 +2464,6 @@ function(_arch_remove_old_findings DIR)
             string(REPLACE "../" "" SOURCE "${SOURCE}")
             list(APPEND CURRENT "${DIR}/findings/${SUBSYSTEM}/${SOURCE}.txt"
                 "${DIR}/symbols/${SUBSYSTEM}/${SOURCE}.cmake")
-            if(NOT "${CLANG_TIDY_VERSION}" STREQUAL "")
-                list(APPEND CURRENT "${DIR}/functions/${SUBSYSTEM}/${SOURCE}.cmake")
-            endif()
         endforeach()
     endforeach()
     file(GLOB_RECURSE OLD "${DIR}/findings/*.txt" "${DIR}/symbols/*.cmake"
@@ -2404,15 +2496,45 @@ function(_arch_find_targets OUT_VAR DIR)
     set(${OUT_VAR} "${FOUND}" PARENT_SCOPE)
 endfunction()
 
-# Sets OUT_VAR to the libraries in DIR and below that are the project's own, but aren't
-# subsystems. Those in a submodule or the build directory are someone else's, as are ones
-# without any files.
-function(_arch_find_other_libraries OUT_VAR DIR)
+# Sets OUT_VAR to the files that TARGET lists: its sources, and the headers in its file
+# sets, which is all that a header-only library may have.
+function(_arch_find_files_of OUT_VAR TARGET)
+    set(FILES)
+    get_target_property(SOURCES ${TARGET} SOURCES)
+    if(SOURCES)
+        set(FILES ${SOURCES})
+    endif()
+    get_target_property(TYPE ${TARGET} TYPE)
+    set(PREFIX "")
+    if("${TYPE}" STREQUAL "INTERFACE_LIBRARY")
+        set(PREFIX INTERFACE_)
+    endif()
+    get_target_property(SETS ${TARGET} ${PREFIX}HEADER_SETS)
+    if(SETS)
+        foreach(SET_NAME IN LISTS SETS)
+            set(SUFFIX "")
+            if(NOT "${SET_NAME}" STREQUAL "HEADERS")
+                set(SUFFIX "_${SET_NAME}")
+            endif()
+            get_target_property(HEADERS ${TARGET} HEADER_SET${SUFFIX})
+            if(HEADERS)
+                list(APPEND FILES ${HEADERS})
+            endif()
+        endforeach()
+    endif()
+    set(${OUT_VAR} "${FILES}" PARENT_SCOPE)
+endfunction()
+
+# Sets OUT_VAR to the libraries and programs in DIR and below that are the project's own,
+# but aren't subsystems. Those in a submodule, the build directory or a SYSTEM directory
+# are someone else's, as are ones without any files.
+function(_arch_find_other_targets OUT_VAR DIR)
     set(${OUT_VAR} "" PARENT_SCOPE)
     cmake_path(IS_PREFIX CMAKE_SOURCE_DIR "${DIR}" NORMALIZE IS_INSIDE)
     cmake_path(IS_PREFIX CMAKE_BINARY_DIR "${DIR}" NORMALIZE IS_BUILT)
+    get_property(IS_SYSTEM DIRECTORY "${DIR}" PROPERTY SYSTEM)
     if(NOT "${DIR}" STREQUAL "${CMAKE_SOURCE_DIR}"
-       AND (NOT IS_INSIDE OR IS_BUILT OR EXISTS "${DIR}/.git"))
+       AND (NOT IS_INSIDE OR IS_BUILT OR IS_SYSTEM OR EXISTS "${DIR}/.git"))
         return()
     endif()
     _arch_get(SUBSYSTEMS SUBSYSTEMS)
@@ -2421,18 +2543,126 @@ function(_arch_find_other_libraries OUT_VAR DIR)
     get_property(TARGETS DIRECTORY "${DIR}" PROPERTY BUILDSYSTEM_TARGETS)
     foreach(NAME IN LISTS TARGETS)
         get_target_property(TYPE ${NAME} TYPE)
-        get_target_property(SOURCES ${NAME} SOURCES)
-        if("${TYPE}" MATCHES "LIBRARY$" AND SOURCES AND NOT NAME IN_LIST SUBSYSTEMS
+        _arch_find_files_of(FILES ${NAME})
+        if("${TYPE}" MATCHES "(LIBRARY|EXECUTABLE)$" AND FILES AND NOT NAME IN_LIST SUBSYSTEMS
            AND NOT NAME IN_LIST LIBRARIES)
             list(APPEND FOUND ${NAME})
         endif()
     endforeach()
     get_property(SUBDIRS DIRECTORY "${DIR}" PROPERTY SUBDIRECTORIES)
     foreach(SUBDIR IN LISTS SUBDIRS)
-        _arch_find_other_libraries(BELOW "${SUBDIR}")
+        _arch_find_other_targets(BELOW "${SUBDIR}")
         list(APPEND FOUND ${BELOW})
     endforeach()
     set(${OUT_VAR} "${FOUND}" PARENT_SCOPE)
+endfunction()
+
+# Sets OUT_VAR to whether PATH is a file or directory of the project itself: not outside
+# of it, in the build directory or in a submodule.
+function(_arch_is_own OUT_VAR PATH)
+    set(${OUT_VAR} FALSE PARENT_SCOPE)
+    cmake_path(IS_PREFIX CMAKE_SOURCE_DIR "${PATH}" NORMALIZE IS_INSIDE)
+    cmake_path(IS_PREFIX CMAKE_BINARY_DIR "${PATH}" NORMALIZE IS_BUILT)
+    if(NOT IS_INSIDE OR (IS_BUILT AND NOT "${CMAKE_BINARY_DIR}" STREQUAL "${CMAKE_SOURCE_DIR}"))
+        return()
+    endif()
+    set(DIR "${PATH}")
+    while(NOT "${DIR}" STREQUAL "${CMAKE_SOURCE_DIR}")
+        if(EXISTS "${DIR}/.git")
+            return()
+        endif()
+        cmake_path(GET DIR PARENT_PATH DIR)
+    endwhile()
+    set(${OUT_VAR} TRUE PARENT_SCOPE)
+endfunction()
+
+# Sets OUTSIDE to those of the targets after it that have files of the project's own
+# which no subsystem and no earlier one of them has, and for each of them:
+#
+#   OUTSIDE_FILES_<target>    these files
+#   OUTSIDE_SOURCES_<target>  those of them that are compiled
+#   OUTSIDE_DIRS_<target>     the directories of the files, and the include directories
+#                             of the project that the target has itself
+function(_arch_find_outside)
+    _arch_get(SUBSYSTEMS SUBSYSTEMS)
+    foreach(SUBSYSTEM IN LISTS SUBSYSTEMS)
+        foreach(KIND PUBLIC_HEADERS SHARED_HEADERS SOURCES)
+            _arch_get(FILES "${KIND}_${SUBSYSTEM}")
+            foreach(FILE IN LISTS FILES)
+                set("IS_TAKEN_${FILE}" TRUE)
+            endforeach()
+        endforeach()
+    endforeach()
+    set(OUTSIDE)
+    # Libraries come first, as a program is more likely to compile a file of one.
+    set(LIBRARIES_FIRST)
+    set(PROGRAMS)
+    foreach(TARGET IN LISTS ARGN)
+        get_target_property(TYPE ${TARGET} TYPE)
+        if("${TYPE}" STREQUAL "EXECUTABLE")
+            list(APPEND PROGRAMS ${TARGET})
+        else()
+            list(APPEND LIBRARIES_FIRST ${TARGET})
+        endif()
+    endforeach()
+    foreach(TARGET IN LISTS LIBRARIES_FIRST PROGRAMS)
+        get_target_property(TARGET_DIR ${TARGET} SOURCE_DIR)
+        _arch_find_files_of(LISTED ${TARGET})
+        set(FILES)
+        set(COMPILED)
+        set(DIRS)
+        foreach(FILE IN LISTS LISTED)
+            if("${FILE}" MATCHES "\\$<")
+                continue()
+            endif()
+            cmake_path(ABSOLUTE_PATH FILE BASE_DIRECTORY "${TARGET_DIR}" NORMALIZE)
+            _arch_is_own(IS_OWN "${FILE}")
+            if(NOT IS_OWN OR IS_TAKEN_${FILE} OR NOT EXISTS "${FILE}")
+                continue()
+            endif()
+            set("IS_TAKEN_${FILE}" TRUE)
+            list(APPEND FILES "${FILE}")
+            if("${FILE}" MATCHES "\\.(c|cc|cpp|cxx|c\\+\\+|C)$")
+                list(APPEND COMPILED "${FILE}")
+            endif()
+            cmake_path(GET FILE PARENT_PATH FILE_DIR)
+            list(APPEND DIRS "${FILE_DIR}")
+        endforeach()
+        if(NOT FILES)
+            continue()
+        endif()
+        # What another target offers to it isn't in these.
+        set(PREFIX "")
+        get_target_property(TYPE ${TARGET} TYPE)
+        if("${TYPE}" STREQUAL "INTERFACE_LIBRARY")
+            set(PREFIX INTERFACE_)
+        endif()
+        get_target_property(SYSTEM_DIRS ${TARGET} INTERFACE_SYSTEM_INCLUDE_DIRECTORIES)
+        foreach(PROPERTY ${PREFIX}INCLUDE_DIRECTORIES HEADER_DIRS)
+            get_target_property(INCLUDE_DIRS ${TARGET} ${PROPERTY})
+            if(NOT INCLUDE_DIRS)
+                continue()
+            endif()
+            foreach(INCLUDE_DIR IN LISTS INCLUDE_DIRS)
+                string(REGEX REPLACE "^\\$<BUILD_INTERFACE:(.*)>$" "\\1" INCLUDE_DIR "${INCLUDE_DIR}")
+                if("${INCLUDE_DIR}" MATCHES "\\$<" OR INCLUDE_DIR IN_LIST SYSTEM_DIRS)
+                    continue()
+                endif()
+                cmake_path(ABSOLUTE_PATH INCLUDE_DIR BASE_DIRECTORY "${TARGET_DIR}" NORMALIZE)
+                string(REGEX REPLACE "/$" "" INCLUDE_DIR "${INCLUDE_DIR}")
+                _arch_is_own(IS_OWN "${INCLUDE_DIR}")
+                if(IS_OWN)
+                    list(APPEND DIRS "${INCLUDE_DIR}")
+                endif()
+            endforeach()
+        endforeach()
+        list(REMOVE_DUPLICATES DIRS)
+        list(APPEND OUTSIDE ${TARGET})
+        set(OUTSIDE_FILES_${TARGET} "${FILES}" PARENT_SCOPE)
+        set(OUTSIDE_SOURCES_${TARGET} "${COMPILED}" PARENT_SCOPE)
+        set(OUTSIDE_DIRS_${TARGET} "${DIRS}" PARENT_SCOPE)
+    endforeach()
+    set(OUTSIDE "${OUTSIDE}" PARENT_SCOPE)
 endfunction()
 
 # Adds the target architecture-scripts, which runs the project's own checks. Sets
@@ -2503,6 +2733,7 @@ function(_arch_write_settings SETTINGS DIR)
     set(WARNINGS_AS_ERRORS "${ARCHITECTURE_WARNINGS_AS_ERRORS}")
     set(ACCEPTED_NAME "${ARCHITECTURE_ACCEPTED_FILE}")
     set(SUBSYSTEMS ${ARGN})
+    set(OWNERS ${ARGN} ${OUTSIDE})
     cmake_path(ABSOLUTE_PATH ARCHITECTURE_ACCEPTED_FILE BASE_DIRECTORY "${CMAKE_SOURCE_DIR}"
         OUTPUT_VARIABLE ACCEPTED_FILE)
     set(OBJDUMP "${CMAKE_OBJDUMP}")
@@ -2513,7 +2744,7 @@ function(_arch_write_settings SETTINGS DIR)
     _arch_get(REACH_COUNT REACH_COUNT)
     _arch_get(REACH_CODE REACH_CODE)
     set(KEYS SOURCE_DIR BUILD_DIR DIR GENERATOR WARNINGS_AS_ERRORS ACCEPTED_NAME
-        ACCEPTED_FILE SUBSYSTEMS OBJDUMP CTAGS CTAGS_VERSION SYMBOLS_DIR API_DIR REACH_COUNT
+        ACCEPTED_FILE SUBSYSTEMS OUTSIDE OWNERS OBJDUMP CTAGS CTAGS_VERSION SYMBOLS_DIR API_DIR REACH_COUNT
         FUNCTIONS_DIR CLANG_TIDY_VERSION NARROW_COUNT OTHER_LIBRARIES RESULT_TYPES)
     set(RESULT_TYPES "${_ARCH_PATTERNS_IGNORABLE_RESULT}")
     _arch_get(NARROW_POLICIES NARROW_POLICIES)
@@ -2551,23 +2782,281 @@ function(_arch_write_settings SETTINGS DIR)
         endif()
         _arch_has_c_headers(C_HEADERS_${SUBSYSTEM} ${SUBSYSTEM})
         foreach(KEY PLACE LIBRARY FILES USES PUBLIC_COUNT USED_BY_COUNT HEADERS HAS_SOURCES
-                C_HEADERS ERROR_RETURNS ERROR_THROWS THROW_SET)
+                C_HEADERS)
             list(APPEND KEYS ${KEY}_${SUBSYSTEM})
+        endforeach()
+    endforeach()
+    foreach(TARGET IN LISTS OUTSIDE)
+        set(FILES_${TARGET} ${OUTSIDE_FILES_${TARGET}})
+        set(C_SOURCES ${OUTSIDE_SOURCES_${TARGET}})
+        list(FILTER C_SOURCES INCLUDE REGEX "\\.c$")
+        set(C_HEADERS_${TARGET} FALSE)
+        if(C_SOURCES)
+            set(C_HEADERS_${TARGET} TRUE)
+        endif()
+        list(APPEND KEYS FILES_${TARGET} C_HEADERS_${TARGET})
+    endforeach()
+    foreach(OWNER IN LISTS OWNERS)
+        foreach(KEY ERROR_RETURNS ERROR_THROWS THROW_SET)
+            list(APPEND KEYS ${KEY}_${OWNER})
         endforeach()
         foreach(RULE IN LISTS _ARCH_PROJECT_RULES)
             foreach(KEY IN LISTS _ARCH_LEVEL_KEYS ITEMS WHY INSTEAD)
-                list(APPEND KEYS ${RULE}_${SUBSYSTEM}_${KEY})
+                list(APPEND KEYS ${RULE}_${OWNER}_${KEY})
             endforeach()
         endforeach()
         foreach(RULE IN LISTS _ARCH_CLASS_RULES)
-            list(APPEND KEYS ${RULE}_${SUBSYSTEM}_IS_FINAL)
+            list(APPEND KEYS ${RULE}_${OWNER}_IS_FINAL)
         endforeach()
+    endforeach()
+    foreach(NUMBER IN LISTS PATH_POLICIES)
+        _arch_get(RULE "POLICY_${NUMBER}_RULE")
+        if("${RULE}" STREQUAL "ERROR_STYLE")
+            foreach(OWNER IN LISTS OWNERS)
+                foreach(KEY ERROR_RETURNS ERROR_THROWS THROW_SET)
+                    list(APPEND KEYS ${KEY}_PATH_${NUMBER}_${OWNER})
+                endforeach()
+            endforeach()
+        endif()
     endforeach()
     set(CODE "${REACH_CODE}")
     foreach(KEY IN LISTS KEYS)
         string(APPEND CODE "set(${KEY} [=====[${${KEY}}]=====])\n")
     endforeach()
-    _arch_write("${SETTINGS}" "${CODE}" IGNORED)
+    _arch_path_code(PATH_CODE)
+    _arch_write("${SETTINGS}" "${CODE}${PATH_CODE}" IGNORED)
+endfunction()
+
+# Sets <rule>_<OWNER>_... in the caller to what _arch_find_values() has found, for those
+# that are checked for the project as a whole.
+macro(_arch_set_project_rules OWNER)
+    foreach(RULE IN LISTS _ARCH_PROJECT_RULES)
+        foreach(KEY IN LISTS _ARCH_LEVEL_KEYS ITEMS WHY INSTEAD IS_FINAL)
+            set(${RULE}_${OWNER}_${KEY} "${RULE_${RULE}_${KEY}}")
+        endforeach()
+    endforeach()
+endmacro()
+
+# Sets HAS_<rule> in the caller for those that are on.
+macro(_arch_find_used_rules)
+    foreach(RULE IN LISTS _ARCH_SYMBOL_RULES _ARCH_API_RULES _ARCH_CLASS_RULES
+            _ARCH_CALL_RULES _ARCH_TYPE_RULES _ARCH_FILE_RULES)
+        if(NOT "${RULE_${RULE}_LEVEL}" STREQUAL "OFF")
+            set(HAS_${RULE} TRUE)
+        endif()
+    endforeach()
+endmacro()
+
+# Sets what the ERROR_STYLE in LEVEL and TYPES allows for OWNER, whose library is
+# LIBRARY, as ERROR_RETURNS_<KEY>, ERROR_THROWS_<KEY> and THROW_SET_<KEY> in the caller.
+macro(_arch_find_style KEY OWNER LIBRARY LEVEL TYPES)
+    set(STYLE)
+    if(NOT "${LEVEL}" STREQUAL "OFF")
+        set(STYLE ${TYPES})
+    endif()
+    _arch_fill_names(STYLE ${OWNER} "${LIBRARY}" ${STYLE})
+    _arch_split_style(STYLE ${STYLE})
+    set(ERROR_RETURNS_${KEY} "${STYLE_RETURNS}")
+    set(ERROR_THROWS_${KEY} "${STYLE_THROWS}")
+    set(THROW_SET_${KEY} "")
+    if(NOT "${STYLE_THROWS}" STREQUAL "")
+        _arch_match_thrown(MATCHER ${STYLE_THROWS})
+        if(NOT MATCHER IN_LIST THROW_SETS)
+            list(APPEND THROW_SETS "${MATCHER}")
+        endif()
+        list(FIND THROW_SETS "${MATCHER}" THROW_SET_${KEY})
+    endif()
+endmacro()
+
+# Writes what architectureRun.cmake needs to check the files of OWNER, a subsystem or a
+# target outside them, to DIR/OWNER.cmake. CODE is what it has to start with.
+function(_arch_write_wrapper_config DIR OWNER CODE)
+    set(SUBSYSTEM ${OWNER})
+    set(IS_OUTSIDE FALSE)
+    set(HEADERS_ALONE TRUE)
+    if(OWNER IN_LIST OUTSIDE)
+        set(IS_OUTSIDE TRUE)
+        set(ROW_COUNT 0)
+        set(HEADERS_ALONE FALSE)
+    elseif("${RULE_SELF_CONTAINED_HEADERS_LEVEL}" STREQUAL "OFF")
+        set(HEADERS_ALONE FALSE)
+    endif()
+    _arch_get(LIBRARY "LIBRARY_${OWNER}")
+    _arch_get(DEPENDS "DEPENDS_${OWNER}")
+    _arch_get(PRIVATE_DEPENDS "PRIVATE_DEPENDS_${OWNER}")
+    _arch_expand(DEPENDS ${DEPENDS})
+    _arch_expand(PRIVATE_DEPENDS ${PRIVATE_DEPENDS})
+    set(SOURCE_DIR "${CMAKE_SOURCE_DIR}")
+    set(BUILD_DIR "${CMAKE_BINARY_DIR}")
+    set(FINDINGS_DIR "${DIR}/findings")
+    set(HEADERS_FILE "${DIR}/headers.cmake")
+    set(WARNINGS_AS_ERRORS "${ARCHITECTURE_WARNINGS_AS_ERRORS}")
+    set(ACCEPTED_NAME "${ARCHITECTURE_ACCEPTED_FILE}")
+    set(KNOWN_FILE "${DIR}/known.cmake")
+    set(OBJDUMP "${CMAKE_OBJDUMP}")
+    set(SYMBOLS_DIR "${DIR}/symbols")
+    set(USERS "${USERS_${OWNER}}")
+    foreach(KEY SUBSYSTEM IS_OUTSIDE LIBRARY DEPENDS PRIVATE_DEPENDS USERS HEADERS_ALONE
+            ROW_COUNT SOURCE_DIR BUILD_DIR FINDINGS_DIR HEADERS_FILE WARNINGS_AS_ERRORS
+            ACCEPTED_NAME ACCEPTED_FILE KNOWN_FILE OBJDUMP SYMBOLS_DIR)
+        string(APPEND CODE "set(${KEY} [=====[${${KEY}}]=====])\n")
+    endforeach()
+    foreach(RULE UNDECLARED_DEPENDENCY PRIVATE_HEADER PARENT_INCLUDE UNOWNED_HEADER
+            SELF_CONTAINED_HEADERS HEADERS_COMPILE_AS_CXX WRITABLE_GLOBAL HIDDEN_STATE)
+        foreach(KEY RULE LEVEL WHY INSTEAD)
+            string(APPEND CODE "set(RULE_${RULE}_${KEY} [=====[${RULE_${RULE}_${KEY}}]=====])\n")
+        endforeach()
+    endforeach()
+    foreach(USED IN LISTS EDGES_${OWNER})
+        foreach(VIA IN LISTS EDGES_${USED})
+            if(NOT VIA IN_LIST EDGES_${OWNER} AND NOT DEFINED "VIA_${OWNER}_${VIA}")
+                set("VIA_${OWNER}_${VIA}" "${USED}")
+                string(APPEND CODE "set(VIA_${VIA} [=====[${USED}]=====])\n")
+            endif()
+        endforeach()
+    endforeach()
+    _arch_path_code(PATH_CODE)
+    _arch_write("${DIR}/${OWNER}.cmake" "${CODE}${PATH_CODE}" IGNORED)
+endfunction()
+
+# ---- Policies for paths ------------------------------------------------------
+
+# Sets REACH_<n> in the caller to the owners of the files that the pattern of the PATHS
+# policy n can match, without "-". DIR has headers.cmake.
+function(_arch_find_path_reach DIR)
+    include("${DIR}/headers.cmake")
+    set(SOURCE_DIR "${CMAKE_SOURCE_DIR}")
+    set(BUILD_DIR "${CMAKE_BINARY_DIR}")
+    set(OWNED_FILES ${LISTED_FILES} ${OUTSIDE_FILES})
+    set(OWNED_DIRS)
+    foreach(FILE IN LISTS OWNED_FILES)
+        cmake_path(GET FILE PARENT_PATH FILE_DIR)
+        list(APPEND OWNED_DIRS "${FILE_DIR}")
+    endforeach()
+    foreach(TARGET IN LISTS OUTSIDE)
+        list(APPEND OWNED_DIRS ${OUTSIDE_DIRS_${TARGET}})
+    endforeach()
+    list(REMOVE_DUPLICATES OWNED_DIRS)
+    list(REMOVE_ITEM OWNED_DIRS "${SOURCE_DIR}")
+    _arch_get(NUMBERS PATH_POLICIES)
+    foreach(NUMBER IN LISTS NUMBERS)
+        _arch_get(NAME "POLICY_${NUMBER}_NAME")
+        _arch_find_reach(REACH "${NAME}")
+        list(REMOVE_ITEM REACH -)
+        set(REACH_${NUMBER} "${REACH}" PARENT_SCOPE)
+    endforeach()
+endfunction()
+
+# Sets OUT_VAR to the PATHS policies about RULE whose patterns match all that PATTERN
+# does, apart from itself.
+function(_arch_find_wider_paths OUT_VAR RULE PATTERN)
+    string(REGEX REPLACE "[*]$" "" START "${PATTERN}")
+    set(FOUND)
+    _arch_get(NUMBERS PATH_POLICIES)
+    foreach(NUMBER IN LISTS NUMBERS)
+        _arch_get(OTHER_RULE "POLICY_${NUMBER}_RULE")
+        _arch_get(OTHER "POLICY_${NUMBER}_NAME")
+        _arch_path_covers(IS_WIDER "${OTHER}" "${START}")
+        if("${OTHER_RULE}" STREQUAL "${RULE}" AND IS_WIDER AND "${OTHER}" MATCHES "[*]$"
+           AND NOT "${OTHER}" STREQUAL "${PATTERN}")
+            list(APPEND FOUND ${NUMBER})
+        endif()
+    endforeach()
+    set(${OUT_VAR} "${FOUND}" PARENT_SCOPE)
+endfunction()
+
+# Stops if a PATHS policy that can hold in the files of OWNER is looser than what holds
+# there without it, and has no BECAUSE, or a wider one is FINAL. With an empty OWNER,
+# those that can't hold in anyone's files are compared with what holds for the whole
+# project. RULE_<rule>_... in the caller are what holds there.
+function(_arch_check_path_policies OWNER)
+    _arch_get(NUMBERS PATH_POLICIES)
+    foreach(NUMBER IN LISTS NUMBERS)
+        if("${OWNER}" STREQUAL "")
+            if(NOT "${REACH_${NUMBER}}" STREQUAL "")
+                continue()
+            endif()
+        elseif(NOT "${OWNER}" IN_LIST REACH_${NUMBER})
+            continue()
+        endif()
+        foreach(KEY NAME RULE BECAUSE CALL ${_ARCH_LEVEL_KEYS})
+            _arch_get(NEW_${KEY} "POLICY_${NUMBER}_${KEY}")
+        endforeach()
+        foreach(KEY IN LISTS _ARCH_LEVEL_KEYS)
+            set(WIDE_${KEY} "${RULE_${NEW_RULE}_${KEY}}")
+        endforeach()
+        set(FINAL_CALL "${RULE_${NEW_RULE}_FINAL_CALL}")
+
+        _arch_find_wider_paths(WIDER ${NEW_RULE} "${NEW_NAME}")
+        set(PATTERNS)
+        foreach(OTHER IN LISTS WIDER)
+            _arch_get(PATTERN "POLICY_${OTHER}_NAME")
+            list(APPEND PATTERNS "${PATTERN}")
+            set("NUMBER_OF_${PATTERN}" ${OTHER})
+            _arch_get(IS_FINAL "POLICY_${OTHER}_FINAL")
+            if(IS_FINAL)
+                _arch_get(FINAL_CALL "POLICY_${OTHER}_CALL")
+            endif()
+        endforeach()
+        _arch_find_longest(PATTERN ${PATTERNS})
+        if(NOT "${PATTERN}" STREQUAL "")
+            foreach(KEY IN LISTS _ARCH_LEVEL_KEYS)
+                _arch_get(WIDE_${KEY} "POLICY_${NUMBER_OF_${PATTERN}}_${KEY}")
+            endforeach()
+        endif()
+
+        _arch_is_looser(IS_LOOSER NEW WIDE)
+        if(NOT IS_LOOSER)
+            continue()
+        endif()
+        set(IS_LOOSER_THAN "is looser than")
+        if("${NEW_RULE}" IN_LIST _ARCH_PATTERN_RULES)
+            set(IS_LOOSER_THAN "isn't the same as")
+        endif()
+        set(THERE "more widely")
+        if(NOT "${OWNER}" STREQUAL "")
+            set(THERE "to ${OWNER}")
+        endif()
+        if(NOT "${FINAL_CALL}" STREQUAL "")
+            message(FATAL_ERROR "${NEW_CALL} ${IS_LOOSER_THAN} what applies ${THERE}, which is FINAL with ${FINAL_CALL}")
+        elseif("${NEW_BECAUSE}" STREQUAL "")
+            message(FATAL_ERROR "${NEW_CALL} ${IS_LOOSER_THAN} what applies ${THERE}, so it needs BECAUSE")
+        endif()
+    endforeach()
+endfunction()
+
+# Sets OUT_VAR to code that sets PATHS_FOR_<rule> and PATH_<n>_..., which the scripts
+# read the PATHS policies from.
+function(_arch_path_code OUT_VAR)
+    set(CODE "")
+    set(RULES)
+    _arch_get(NUMBERS PATH_POLICIES)
+    foreach(NUMBER IN LISTS NUMBERS)
+        _arch_get(RULE "POLICY_${NUMBER}_RULE")
+        list(APPEND RULES ${RULE})
+        list(APPEND PATHS_FOR_${RULE} ${NUMBER})
+        foreach(KEY NAME CALL ${_ARCH_LEVEL_KEYS} INSTEAD BECAUSE FINAL)
+            _arch_get(${KEY} "POLICY_${NUMBER}_${KEY}")
+        endforeach()
+        set(WHY "${BECAUSE}")
+        set(IS_FINAL "${FINAL}")
+        _arch_get(NAME "POLICY_${NUMBER}_NAME")
+        _arch_find_wider_paths(WIDER ${RULE} "${NAME}")
+        foreach(OTHER IN LISTS WIDER)
+            _arch_get(OTHER_FINAL "POLICY_${OTHER}_FINAL")
+            if(OTHER_FINAL)
+                set(IS_FINAL TRUE)
+            endif()
+        endforeach()
+        foreach(KEY NAME CALL ${_ARCH_LEVEL_KEYS} WHY INSTEAD IS_FINAL)
+            string(APPEND CODE "set(PATH_${NUMBER}_${KEY} [=====[${${KEY}}]=====])\n")
+        endforeach()
+    endforeach()
+    list(REMOVE_DUPLICATES RULES)
+    foreach(RULE IN LISTS RULES)
+        string(APPEND CODE "set(PATHS_FOR_${RULE} [=====[${PATHS_FOR_${RULE}}]=====])\n")
+    endforeach()
+    set(${OUT_VAR} "${CODE}" PARENT_SCOPE)
 endfunction()
 
 # ---- Putting it together -----------------------------------------------------
@@ -2589,6 +3078,24 @@ function(_arch_require_git)
     endif()
 endfunction()
 
+# Sets OUT_VAR to whether there is anything to enforce, as far as it has been declared.
+function(_arch_is_declared OUT_VAR)
+    _arch_get(COUNT POLICY_COUNT)
+    _arch_get(PRESET PRESET)
+    _arch_get(SUBSYSTEMS SUBSYSTEMS)
+    set(FOUND FALSE)
+    if(COUNT OR PRESET)
+        set(FOUND TRUE)
+    endif()
+    foreach(SUBSYSTEM IN LISTS SUBSYSTEMS)
+        _arch_get(IS_ENFORCED "ENFORCED_${SUBSYSTEM}")
+        if(IS_ENFORCED)
+            set(FOUND TRUE)
+        endif()
+    endforeach()
+    set(${OUT_VAR} ${FOUND} PARENT_SCOPE)
+endfunction()
+
 # Runs once the top-level project has been read.
 function(_arch_finish)
     _arch_get(SUBSYSTEMS SUBSYSTEMS)
@@ -2600,7 +3107,7 @@ function(_arch_finish)
         _arch_set(POLICY_COUNT 0)
     endif()
     # Before this adds any for its checks.
-    _arch_find_other_libraries(OTHER_LIBRARIES "${CMAKE_SOURCE_DIR}")
+    _arch_find_other_targets(OTHER_TARGETS "${CMAKE_SOURCE_DIR}")
     _arch_check_names()
     foreach(LIBRARY IN LISTS LIBRARIES)
         _arch_gather(${LIBRARY})
@@ -2615,13 +3122,18 @@ function(_arch_finish)
     endforeach()
     # The check script and the hooks look at this first.
     set(DIR "${CMAKE_BINARY_DIR}/architecture")
-    if(NOT ENFORCED)
+    _arch_is_declared(IS_DECLARED)
+    if(NOT IS_DECLARED)
         file(REMOVE "${DIR}/state.txt")
         return()
     elseif(NOT ARCHITECTURE_ENFORCE)
         message(STATUS "Architecture policies are not enforced, as ARCHITECTURE_ENFORCE is off")
         _arch_write("${DIR}/state.txt" "off\n" IGNORED)
         return()
+    endif()
+    get_property(IS_TOO_LATE GLOBAL PROPERTY _ANALYSIS_LOOKS_FOR_LOOPS)
+    if(IS_TOO_LATE)
+        message(WARNING "The architecture policies come after add_static_analysis(), so check quick and check full still look for loops of files and measure the functions themselves. Move add_static_analysis() after them.")
     endif()
     _arch_require_git()
     _arch_write("${DIR}/state.txt" "on\n" IGNORED)
@@ -2632,7 +3144,30 @@ function(_arch_finish)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ACCEPTED_FILE}")
     endif()
 
+    _arch_find_outside(${OTHER_TARGETS})
+    set(OTHER_LIBRARIES)
+    if(ENFORCED)
+        # Without any subsystem, there are no boundaries to speak of.
+        foreach(TARGET IN LISTS OTHER_TARGETS)
+            get_target_property(TYPE ${TARGET} TYPE)
+            if("${TYPE}" MATCHES "LIBRARY$")
+                list(APPEND OTHER_LIBRARIES ${TARGET})
+            endif()
+        endforeach()
+    endif()
     _arch_write_headers("${DIR}")
+    _arch_get(PATH_POLICIES PATH_POLICIES)
+    # The rules that a PATHS policy turns on somewhere.
+    set(PATH_RULES)
+    foreach(NUMBER IN LISTS PATH_POLICIES)
+        _arch_get(RULE "POLICY_${NUMBER}_RULE")
+        _arch_get(LEVEL "POLICY_${NUMBER}_LEVEL")
+        if(NOT "${LEVEL}" STREQUAL "OFF")
+            list(APPEND PATH_RULES ${RULE})
+            set(HAS_${RULE} TRUE)
+        endif()
+    endforeach()
+    _arch_find_path_reach("${DIR}")
     _arch_find_obstacle(OBSTACLE)
     if(OBSTACLE)
         message(WARNING "What files include can't be checked against the architecture policies, as ${OBSTACLE}.")
@@ -2675,37 +3210,15 @@ function(_arch_finish)
     endforeach()
     foreach(SUBSYSTEM IN LISTS ENFORCED)
         _arch_find_values(${SUBSYSTEM})
+        _arch_check_path_policies(${SUBSYSTEM})
         _arch_check_count()
         _arch_check_exposed()
         _arch_find_rows(${SUBSYSTEM} "${EDGES_${SUBSYSTEM}}")
-        foreach(RULE IN LISTS _ARCH_PROJECT_RULES)
-            foreach(KEY IN LISTS _ARCH_LEVEL_KEYS ITEMS WHY INSTEAD IS_FINAL)
-                set(${RULE}_${SUBSYSTEM}_${KEY} "${RULE_${RULE}_${KEY}}")
-            endforeach()
-        endforeach()
-        foreach(RULE IN LISTS _ARCH_SYMBOL_RULES _ARCH_API_RULES _ARCH_CLASS_RULES
-                _ARCH_CALL_RULES _ARCH_TYPE_RULES _ARCH_FILE_RULES)
-            if(NOT "${RULE_${RULE}_LEVEL}" STREQUAL "OFF")
-                set(HAS_${RULE} TRUE)
-            endif()
-        endforeach()
-        set(STYLE)
-        if(NOT "${RULE_ERROR_STYLE_LEVEL}" STREQUAL "OFF")
-            set(STYLE ${RULE_ERROR_STYLE_LIMIT})
-        endif()
+        _arch_set_project_rules(${SUBSYSTEM})
+        _arch_find_used_rules()
         _arch_get(LIBRARY "LIBRARY_${SUBSYSTEM}")
-        _arch_fill_names(STYLE ${SUBSYSTEM} "${LIBRARY}" ${STYLE})
-        _arch_split_style(STYLE ${STYLE})
-        set(ERROR_RETURNS_${SUBSYSTEM} "${STYLE_RETURNS}")
-        set(ERROR_THROWS_${SUBSYSTEM} "${STYLE_THROWS}")
-        set(THROW_SET_${SUBSYSTEM} "")
-        if(NOT "${STYLE_THROWS}" STREQUAL "")
-            _arch_match_thrown(MATCHER ${STYLE_THROWS})
-            if(NOT MATCHER IN_LIST THROW_SETS)
-                list(APPEND THROW_SETS "${MATCHER}")
-            endif()
-            list(FIND THROW_SETS "${MATCHER}" THROW_SET_${SUBSYSTEM})
-        endif()
+        _arch_find_style(${SUBSYSTEM} ${SUBSYSTEM} "${LIBRARY}" "${RULE_ERROR_STYLE_LEVEL}"
+            "${RULE_ERROR_STYLE_LIMIT}")
         # Headers that the build makes may not exist by then.
         set(HEADERS_${SUBSYSTEM})
         set(API_FILES_${SUBSYSTEM})
@@ -2731,41 +3244,7 @@ function(_arch_finish)
 
         set(CODE "${ROWS}")
         _arch_add_header_checks(HEADERS_TARGET ${SUBSYSTEM} "${DIR}")
-        set(HEADERS_ALONE TRUE)
-        if("${RULE_SELF_CONTAINED_HEADERS_LEVEL}" STREQUAL "OFF")
-            set(HEADERS_ALONE FALSE)
-        endif()
-        set(SOURCE_DIR "${CMAKE_SOURCE_DIR}")
-        set(BUILD_DIR "${CMAKE_BINARY_DIR}")
-        set(FINDINGS_DIR "${DIR}/findings")
-        set(HEADERS_FILE "${DIR}/headers.cmake")
-        set(WARNINGS_AS_ERRORS "${ARCHITECTURE_WARNINGS_AS_ERRORS}")
-        set(ACCEPTED_NAME "${ARCHITECTURE_ACCEPTED_FILE}")
-        set(KNOWN_FILE "${DIR}/known.cmake")
-        set(OBJDUMP "${CMAKE_OBJDUMP}")
-        set(SYMBOLS_DIR "${DIR}/symbols")
-        set(USERS "${USERS_${SUBSYSTEM}}")
-        foreach(KEY SUBSYSTEM LIBRARY DEPENDS PRIVATE_DEPENDS USERS HEADERS_ALONE ROW_COUNT
-                SOURCE_DIR BUILD_DIR FINDINGS_DIR HEADERS_FILE WARNINGS_AS_ERRORS
-                ACCEPTED_NAME ACCEPTED_FILE KNOWN_FILE OBJDUMP SYMBOLS_DIR)
-            string(APPEND CODE "set(${KEY} [=====[${${KEY}}]=====])\n")
-        endforeach()
-        foreach(RULE UNDECLARED_DEPENDENCY PRIVATE_HEADER PARENT_INCLUDE UNOWNED_HEADER
-                SELF_CONTAINED_HEADERS HEADERS_COMPILE_AS_CXX WRITABLE_GLOBAL HIDDEN_STATE)
-            foreach(KEY RULE LEVEL WHY INSTEAD)
-                string(APPEND CODE "set(RULE_${RULE}_${KEY} [=====[${RULE_${RULE}_${KEY}}]=====])\n")
-            endforeach()
-        endforeach()
-        foreach(USED IN LISTS EDGES_${SUBSYSTEM})
-            foreach(VIA IN LISTS EDGES_${USED})
-                if(NOT VIA IN_LIST EDGES_${SUBSYSTEM} AND NOT DEFINED "VIA_${SUBSYSTEM}_${VIA}")
-                    set("VIA_${SUBSYSTEM}_${VIA}" "${USED}")
-                    string(APPEND CODE "set(VIA_${VIA} [=====[${USED}]=====])\n")
-                endif()
-            endforeach()
-        endforeach()
-        _arch_write("${DIR}/${SUBSYSTEM}.cmake" "${CODE}" IGNORED)
-
+        _arch_write_wrapper_config("${DIR}" ${SUBSYSTEM} "${CODE}")
         foreach(TARGET IN LISTS SUBSYSTEM HEADERS_TARGET)
             get_target_property(TYPE ${TARGET} TYPE)
             if(NOT "${TYPE}" STREQUAL "INTERFACE_LIBRARY")
@@ -2783,11 +3262,70 @@ function(_arch_finish)
     endforeach()
 
     _arch_find_values("")
+    # Those that can't hold in any file are compared with what holds for all of them.
+    _arch_check_path_policies("")
+    foreach(TARGET IN LISTS OUTSIDE)
+        _arch_check_path_policies(${TARGET})
+    endforeach()
     _arch_find_loops("subsystems" ${ENFORCED})
     foreach(LIBRARY IN LISTS LIBRARIES)
         set(EDGES_${LIBRARY} ${LIBRARY_EDGES_${LIBRARY}})
     endforeach()
     _arch_find_loops("libraries" ${LIBRARIES})
+
+    # Outside subsystems, the global values hold of the rules about the code itself.
+    set(CHECKED_LATER)
+    set(BUILT_OUTSIDE)
+    if(OUTSIDE)
+        _arch_find_targets(BUILT "${CMAKE_SOURCE_DIR}")
+        foreach(RULE IN LISTS _ARCH_VALUE_RULES)
+            if(NOT "${RULE}" IN_LIST _ARCH_ANYWHERE_RULES)
+                set(RULE_${RULE}_LEVEL OFF)
+            endif()
+        endforeach()
+        _arch_find_used_rules()
+    endif()
+    foreach(TARGET IN LISTS OUTSIDE)
+        _arch_set_project_rules(${TARGET})
+        _arch_find_style(${TARGET} ${TARGET} "" "${RULE_ERROR_STYLE_LEVEL}"
+            "${RULE_ERROR_STYLE_LIMIT}")
+        set(API_FILES_${TARGET} ${OUTSIDE_FILES_${TARGET}})
+        if(OBSTACLE OR "${OUTSIDE_SOURCES_${TARGET}}" STREQUAL "")
+            continue()
+        endif()
+        list(APPEND MEASURED "${TARGET}|${TARGET}")
+        if("${RULE_PARENT_INCLUDE_LEVEL}${RULE_WRITABLE_GLOBAL_LEVEL}${RULE_HIDDEN_STATE_LEVEL}"
+           STREQUAL "OFFOFFOFF" AND "${RULE_NO_FILE_LOOPS_LEVEL}" STREQUAL "OFF"
+           AND NOT "PARENT_INCLUDE" IN_LIST PATH_RULES
+           AND NOT "WRITABLE_GLOBAL" IN_LIST PATH_RULES
+           AND NOT "HIDDEN_STATE" IN_LIST PATH_RULES
+           AND NOT "NO_FILE_LOOPS" IN_LIST PATH_RULES)
+            continue()
+        endif()
+        _arch_write_wrapper_config("${DIR}" ${TARGET} "")
+        _arch_wrap_compiler(${TARGET} "${DIR}/${TARGET}.cmake" "${DIR}")
+        # Building what isn't built by default could fail for reasons of its own, so
+        # that is only checked when somebody does build it.
+        if("${TARGET}" IN_LIST BUILT)
+            list(APPEND CHECKED "${TARGET}|${TARGET}")
+            list(APPEND BUILT_OUTSIDE ${TARGET})
+        else()
+            list(APPEND CHECKED_LATER "${TARGET}|${TARGET}")
+        endif()
+    endforeach()
+
+    foreach(NUMBER IN LISTS PATH_POLICIES)
+        _arch_get(RULE "POLICY_${NUMBER}_RULE")
+        if("${RULE}" STREQUAL "ERROR_STYLE")
+            _arch_get(LEVEL "POLICY_${NUMBER}_LEVEL")
+            _arch_get(TYPES "POLICY_${NUMBER}_LIMIT")
+            foreach(OWNER IN LISTS ENFORCED OUTSIDE)
+                _arch_get(LIBRARY "LIBRARY_${OWNER}")
+                _arch_find_style("PATH_${NUMBER}_${OWNER}" ${OWNER} "${LIBRARY}" "${LEVEL}"
+                    "${TYPES}")
+            endforeach()
+        endif()
+    endforeach()
 
     _arch_find_ctags(CTAGS_VERSION)
     if("${CTAGS_VERSION}" STREQUAL "")
@@ -2825,8 +3363,9 @@ function(_arch_finish)
         endforeach()
     endif()
     if(NOT "${CTAGS_VERSION}${CLANG_TIDY_VERSION}" STREQUAL "")
-        _arch_add_functions(FUNCTIONS_TARGET "${SETTINGS}" "${DIR}" ${ENFORCED})
+        _arch_add_functions(FUNCTIONS_TARGET "${SETTINGS}" "${DIR}" ${ENFORCED} ${OUTSIDE})
         list(APPEND MORE_TARGETS ${FUNCTIONS_TARGET})
+        list(APPEND FOUND_ELSEWHERE ${MEASURED_RESULTS})
         list(APPEND FOUND_ELSEWHERE "${DIR}/findings/functions.txt")
     endif()
     foreach(RULE IN LISTS _ARCH_FILE_RULES)
@@ -2838,7 +3377,16 @@ function(_arch_finish)
     endforeach()
     if(NOT OBSTACLE)
         if(CMAKE_OBJDUMP)
-            _arch_add_symbols(SYMBOLS_TARGET "${SETTINGS}" "${DIR}" ${ENFORCED})
+            set(WITH_SYMBOLS ${ENFORCED})
+            if(NOT "${RULE_WRITABLE_GLOBAL_LEVEL}${RULE_HIDDEN_STATE_LEVEL}" STREQUAL "OFFOFF"
+               OR NOT "${RULE_NO_FILE_LOOPS_LEVEL}" STREQUAL "OFF"
+               OR "WRITABLE_GLOBAL" IN_LIST PATH_RULES OR "HIDDEN_STATE" IN_LIST PATH_RULES
+               OR "NO_FILE_LOOPS" IN_LIST PATH_RULES)
+                # For the loops of their files, and to report those whose objects can't
+                # be read.
+                list(APPEND WITH_SYMBOLS ${BUILT_OUTSIDE})
+            endif()
+            _arch_add_symbols(SYMBOLS_TARGET "${SETTINGS}" "${DIR}" ${WITH_SYMBOLS})
             list(APPEND MORE_TARGETS ${SYMBOLS_TARGET})
             list(APPEND FOUND_ELSEWHERE "${DIR}/findings/symbols.txt")
         endif()
@@ -2849,7 +3397,7 @@ function(_arch_finish)
             list(APPEND FOUND_ELSEWHERE "${DIR}/findings/alone/${SUBSYSTEM}.txt")
         endforeach()
     endif()
-    _arch_remove_old_findings("${DIR}" ${CHECKED})
+    _arch_remove_old_findings("${DIR}" ${CHECKED} ${CHECKED_LATER})
     _arch_share_history()
     _arch_report("${SETTINGS}")
     _arch_add_scripts(SCRIPTS_TARGET "${SETTINGS}" "${DIR}")
