@@ -79,7 +79,8 @@ on `FLAWFINDER_DIRS`, if `add_static_analysis()` has any.
 
 `behaviour_preset(recommended)` is for any project. `behaviour_preset(embedded)` is the
 same, and more for a program that runs on a microcontroller. Without a preset, everything
-is off that the project doesn't set.
+is off that the project doesn't set. The rules of each preset are listed in
+`cmake/behaviour/presets/`.
 
 A preset holds for all of the code, tests too. A test that runs on a computer has stack to
 spare, so with `embedded`:

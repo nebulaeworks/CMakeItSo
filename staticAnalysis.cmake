@@ -1,7 +1,7 @@
 include(styleEnforce)
 
-set(_ANALYSIS_RUNNER "${CMAKE_CURRENT_LIST_DIR}/staticAnalysisRun.cmake")
-set(_ANALYSIS_LOOP_FINDER "${CMAKE_CURRENT_LIST_DIR}/fileLoops.cmake")
+set(_ANALYSIS_RUNNER "${CMAKE_CURRENT_LIST_DIR}/staticAnalysis/staticAnalysisRun.cmake")
+set(_ANALYSIS_LOOP_FINDER "${CMAKE_CURRENT_LIST_DIR}/common/fileLoops.cmake")
 
 # Defines the targets so that they report REASON and exit non-zero.
 function(_add_static_analysis_stubs REASON)

@@ -29,23 +29,13 @@
 # is only counted. What is OFF there is left out. What several checks say about one line,
 # for one rule, is one finding, with why it matters and what to do instead.
 #
-# The rules, and what behaviour_preset(recommended) sets them to:
+# docs/behaviour.md has the rules. behaviour_preset() sets the levels that are listed in
+# behaviour/presets/<name>_preset.cmake: recommended, or embedded, which is more for a
+# program that runs on a microcontroller. Without a preset, everything is OFF that the
+# project doesn't set.
 #
-#   WARN  MEMORY_ERROR, UNINITIALISED, LEAK, BAD_ARITHMETIC, LOSSY_CONVERSION,
-#         MISSED_CASE, IGNORED_FAILURE, SUSPICIOUS_CODE, MISSING_CONST, WASTED_WORK,
-#         NOT_PORTABLE
-#   FAIL  SANITIZED_TESTS, which can only be GLOBAL
-#   OFF   UNSAFE_CALL, FLOAT_EQUALITY, RECURSION, VARIABLE_ARRAY, and the two with a
-#         number: MAX_STACK_BYTES, the most bytes, and MIN_COVERAGE, the fewest
-#         percents
-#
-# behaviour_preset(embedded) sets the same, and:
-#
-#   FAIL  RECURSION, VARIABLE_ARRAY
-#   WARN  FLOAT_EQUALITY, MAX_STACK_BYTES 1024
-#
-# Without a preset, everything is OFF that the project doesn't set. docs/behaviour.md says
-# more about the rules.
+# SANITIZED_TESTS can only be GLOBAL. Two rules have a number: MAX_STACK_BYTES, the most
+# bytes, and MIN_COVERAGE, the fewest percents.
 #
 # SANITIZED_TESTS has check-full build the project with the build type Sanitized (see
 # add_sanitized_build_type()) and run its tests there. A test that fails is a finding, and
@@ -66,7 +56,7 @@ endif()
 
 option(BEHAVIOUR_ENFORCE "Enforce the project's behaviour policies" ON)
 
-include("${CMAKE_CURRENT_LIST_DIR}/architectureCheck.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/architecture/architectureCheck.cmake")
 
 set(_BEHAVIOUR_RULES MEMORY_ERROR UNINITIALISED LEAK BAD_ARITHMETIC LOSSY_CONVERSION
     MISSED_CASE IGNORED_FAILURE SUSPICIOUS_CODE MISSING_CONST WASTED_WORK NOT_PORTABLE
@@ -77,14 +67,6 @@ set(_BEHAVIOUR_NUMBER_RULES MAX_STACK_BYTES MIN_COVERAGE)
 set(_BEHAVIOUR_GLOBAL_RULES SANITIZED_TESTS)
 # These take a test run, which only check-full has.
 set(_BEHAVIOUR_PUSH_RULES SANITIZED_TESTS MIN_COVERAGE)
-set(_BEHAVIOUR_PRESETS recommended embedded)
-# Each entry is <rule>=<level>, or <rule>=<number>=<level> for a rule with a number.
-set(_BEHAVIOUR_PRESET_recommended
-    MEMORY_ERROR=WARN UNINITIALISED=WARN LEAK=WARN BAD_ARITHMETIC=WARN
-    LOSSY_CONVERSION=WARN MISSED_CASE=WARN IGNORED_FAILURE=WARN SUSPICIOUS_CODE=WARN
-    MISSING_CONST=WARN WASTED_WORK=WARN NOT_PORTABLE=WARN SANITIZED_TESTS=FAIL)
-set(_BEHAVIOUR_PRESET_embedded ${_BEHAVIOUR_PRESET_recommended}
-    RECURSION=FAIL VARIABLE_ARRAY=FAIL FLOAT_EQUALITY=WARN MAX_STACK_BYTES=1024=WARN)
 # What a finding of each rule says, unless the policy has BECAUSE or INSTEAD. STYLE is for
 # the checks that only CHECK can turn on. Only the report reads these.
 function(_behaviour_text RULE_NAME WHY INSTEAD)
@@ -151,8 +133,7 @@ _behaviour_text(STYLE
 # What a policy has, besides its reason.
 set(_BEHAVIOUR_KEYS LEVEL LIMIT HARD_LEVEL HARD_LIMIT AT)
 # For _behaviour_finish(), which runs in the top directory.
-foreach(_BEHAVIOUR_NAME RULES NUMBER_RULES GLOBAL_RULES PUSH_RULES PRESETS PRESET_recommended
-        PRESET_embedded KEYS)
+foreach(_BEHAVIOUR_NAME RULES NUMBER_RULES GLOBAL_RULES PUSH_RULES KEYS)
     set(_BEHAVIOUR_${_BEHAVIOUR_NAME} "${_BEHAVIOUR_${_BEHAVIOUR_NAME}}" CACHE INTERNAL "")
 endforeach()
 
@@ -185,27 +166,50 @@ function(_behaviour_check_order CALL)
     endif()
 endfunction()
 
+# One line of a preset file, such as behaviour/presets/recommended_preset.cmake. It
+# takes what a policy takes after GLOBAL.
+function(behaviour_preset_rule RULE_NAME)
+    if(NOT DEFINED _BEHAVIOUR_PRESET_RULES)
+        message(FATAL_ERROR "behaviour_preset_rule(${RULE_NAME}): this is only for preset files. Use behaviour_policy() in policies")
+    endif()
+    list(JOIN ARGV "=" ENTRY)
+    list(APPEND _BEHAVIOUR_PRESET_RULES "${ENTRY}")
+    set(_BEHAVIOUR_PRESET_RULES "${_BEHAVIOUR_PRESET_RULES}" PARENT_SCOPE)
+endfunction()
+
+# Sets OUT_VAR to the rules of behaviour/presets/<NAME>_preset.cmake, each as
+# <rule>=<level>, or <rule>=<number>=<level> for a rule with a number.
+function(_behaviour_read_preset OUT_VAR NAME)
+    set(_BEHAVIOUR_PRESET_RULES "")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviour/presets/${NAME}_preset.cmake")
+    set(${OUT_VAR} "${_BEHAVIOUR_PRESET_RULES}" PARENT_SCOPE)
+endfunction()
+
 # behaviour_preset(<recommended|embedded>)
 #
-# Sets the levels that are listed at the top of this file. embedded is recommended, and
-# more for a program that runs on a microcontroller. A preset is wider than GLOBAL, so
-# any policy for the same rule replaces it, with BECAUSE if it is looser.
+# Sets the levels that are listed in behaviour/presets/<name>_preset.cmake. embedded is
+# recommended, and more for a program that runs on a microcontroller. A preset is wider
+# than GLOBAL, so any policy for the same rule replaces it, with BECAUSE if it is looser.
 function(behaviour_preset NAME)
     if(NOT PROJECT_IS_TOP_LEVEL)
         return()
     endif()
     _behaviour_get(EXISTING PRESET)
+    set(DIR "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviour/presets")
     if(ARGC GREATER 1)
         message(FATAL_ERROR "behaviour_preset(${NAME}): unknown arguments: ${ARGN}")
-    elseif(NOT "${NAME}" IN_LIST _BEHAVIOUR_PRESETS)
-        list(JOIN _BEHAVIOUR_PRESETS " " KNOWN)
+    elseif(NOT "${NAME}" MATCHES "^[A-Za-z_]+$" OR NOT EXISTS "${DIR}/${NAME}_preset.cmake")
+        file(GLOB KNOWN RELATIVE "${DIR}" "${DIR}/*_preset.cmake")
+        list(TRANSFORM KNOWN REPLACE "_preset[.]cmake$" "")
+        list(JOIN KNOWN " " KNOWN)
         message(FATAL_ERROR "behaviour_preset(${NAME}): there is no such preset. There are: ${KNOWN}")
     elseif(EXISTING)
         message(FATAL_ERROR "behaviour_preset(${NAME}): there already is behaviour_preset(${EXISTING})")
     endif()
     _behaviour_check_order("behaviour_preset(${NAME})")
     _behaviour_set(PRESET ${NAME})
-    foreach(ENTRY IN LISTS _BEHAVIOUR_PRESET_${NAME})
+    _behaviour_read_preset(ENTRIES ${NAME})
+    foreach(ENTRY IN LISTS ENTRIES)
         string(REPLACE "=" ";" PARTS "${ENTRY}")
         list(POP_FRONT PARTS RULE_NAME)
         list(POP_BACK PARTS LEVEL)
@@ -355,7 +359,7 @@ function(behaviour_policy SCOPE)
         endif()
         list(POP_FRONT REST CHECK_NAME)
         set(CALL "behaviour_policy(${WHERE} CHECK ${CHECK_NAME})")
-        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviour/behaviourChecks.cmake")
         behaviour_normalise_check(CHECK_NAME "" "${CHECK_NAME}")
         behaviour_find_rule(PLACE "${CHECK_NAME}")
         if("${PLACE}" MATCHES "^ARCHITECTURE;(.+)$")
@@ -380,7 +384,7 @@ function(behaviour_policy SCOPE)
         message(FATAL_ERROR "${CALL}: ${RULE_NAME} can only be AT PUSH")
     elseif("${AT}" STREQUAL "BUILD")
         # The build only has the compiler's warnings, and not GCC's analyzer.
-        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviour/behaviourChecks.cmake")
         if("${RULE_NAME}" STREQUAL "CHECK")
             set(WARNINGS "${CHECK_NAME}")
             set(PROBLEM "${CHECK_NAME} isn't a compiler warning")
@@ -490,7 +494,7 @@ function(_behaviour_is_later OUT_VAR SUBJECT POLICY OTHER)
     if("${SUBJECT}" MATCHES "^CHECK_(.+)$")
         set(CHECKS "${CMAKE_MATCH_1}")
     else()
-        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviour/behaviourChecks.cmake")
         set(NAMES ${_BEHAVIOUR_CHECKS_${SUBJECT}})
         list(TRANSFORM NAMES REPLACE "[|].*$" "")
         # Its checks are of three kinds, which have steps of their own, so one of each
@@ -904,7 +908,7 @@ function(_behaviour_add_build_flags)
     if("${BUILD_FILE}" STREQUAL "")
         return()
     endif()
-    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviour/behaviourChecks.cmake")
     include(CheckCompilerFlag)
 
     # GCC's analyzer doesn't run in the build.
@@ -1030,7 +1034,7 @@ endfunction()
 # Sets OUT_VAR to whether Flawfinder has to run. BEFORE_PUSH after it is as for
 # _behaviour_is_wanted().
 function(_behaviour_wants_flawfinder OUT_VAR)
-    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviour/behaviourChecks.cmake")
     _behaviour_is_wanted(IS_WANTED UNSAFE_CALL "" ${ARGN})
     get_property(NAMES GLOBAL PROPERTY _BEHAVIOUR_CHECK_NAMES)
     foreach(NAME IN LISTS NAMES)
@@ -1054,7 +1058,7 @@ function(_behaviour_find_check_warnings OUT_VAR LANGUAGE)
     if(NOT "${LANGUAGE}" IN_LIST LANGUAGES)
         return()
     endif()
-    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviour/behaviourChecks.cmake")
     include(CheckCompilerFlag)
 
     _behaviour_get(LOWEST PRESET_LIMIT_MAX_STACK_BYTES)
@@ -1109,7 +1113,7 @@ endfunction()
 # and has what the report needs to know written to the file SETTINGS. GCC is the C compiler
 # if it is GCC, and else empty. Which checks there are, the tools say themselves.
 function(_behaviour_find_tool_checks PREFIX TIDY CPPCHECK GCC SETTINGS)
-    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviour/behaviourChecks.cmake")
 
     execute_process(COMMAND "${TIDY}" "--config={}" --list-checks "--checks=*"
         OUTPUT_VARIABLE OUTPUT COMMAND_ERROR_IS_FATAL ANY)
@@ -1386,7 +1390,7 @@ endfunction()
 # is for none: its rule, or its CHECK with each rule that the check belongs to, and
 # for a rule also the checks of it that have a CHECK of their own elsewhere.
 function(_behaviour_find_subjects OUT_VAR NUMBER)
-    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviour/behaviourChecks.cmake")
     foreach(KEY SCOPE NAME SUBJECT)
         _behaviour_get(${KEY} "POLICY_${NUMBER}_${KEY}")
     endforeach()

@@ -20,7 +20,7 @@ cmake_policy(VERSION 3.24)
 if(NOT COMMAND _arch_find_notes)
     include("${CMAKE_CURRENT_LIST_DIR}/architectureCheck.cmake")
 endif()
-include("${CMAKE_CURRENT_LIST_DIR}/fileLoops.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../common/fileLoops.cmake")
 
 # Keeps the caller's FOUND in FILE, and prints the errors in it. Makes STAMP if there
 # are none that stop the build, and stops otherwise.

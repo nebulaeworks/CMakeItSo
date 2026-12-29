@@ -148,7 +148,8 @@ exceptions:
 
 - **For** is the language that the rule is about: C, C++, or both, as C/C++.
 - **Always** is what holds without any policy, written as in one. A number is the limit.
-- **Preset** is what `arch_preset(recommended)` adds.
+- **Preset** is what `arch_preset(recommended)` adds. The list of those rules is in
+  `cmake/architecture/presets/recommended_preset.cmake`.
 - **Needs** is the tool that the rule can't do without. A warning says so if it is missing.
   "ctags" is Universal Ctags, "clang-query" needs clang-tidy too, and "history" means that
   the rule compares with earlier commits.

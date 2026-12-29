@@ -1736,6 +1736,11 @@ arch_policy(SUBSYSTEM panel OWN_NAMESPACE \"ui::{subsystem}\" WARN)"' \
     "OWN_NAMESPACE) isn't the same as what applies more widely, so it needs BECAUSE"
 check "a preset that isn't there" configure "" \
     'policy "arch_preset(strict)"' "there is no such preset. There are: recommended"
+check "a preset that is a path" configure "" \
+    'policy "arch_preset(../architecture/recommended)"' "there is no such preset"
+check "a line of a preset in the policies" configure "" \
+    'policy "arch_preset_rule(WRITABLE_GLOBAL WARN)"' \
+    "arch_preset_rule(WRITABLE_GLOBAL): this is only for preset files. Use arch_policy()"
 check "two presets" configure "" \
     'policy "arch_preset(recommended)
 arch_preset(recommended)"' "there already is arch_preset(recommended)"

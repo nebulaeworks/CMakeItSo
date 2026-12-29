@@ -63,7 +63,9 @@ notes() { git notes --ref=metrics show "${1:-HEAD}^{tree}" 2> /dev/null; }
 project() {
     git init --quiet --bare "$dir/remote.git"
     git init --quiet "$dir/modules"
-    cp -r "$module_dir"/*.cmake "$module_dir/check" "$module_dir/hooks" "$dir/modules/"
+    cp -r "$module_dir"/*.cmake "$module_dir/check" "$module_dir/hooks" \
+        "$module_dir/architecture" "$module_dir/behaviour" "$module_dir/staticAnalysis" \
+        "$module_dir/common" "$dir/modules/"
     git -C "$dir/modules" add -A
     git -C "$dir/modules" commit --quiet --message modules
     git init --quiet "$dir/the project"
