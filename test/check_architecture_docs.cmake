@@ -1,6 +1,6 @@
-# Checks that docs/architecture.md and the comment of arch_preset() have every rule, with
-# the level and limit that it has always and in the preset. The first one also has to say
-# which language each is for, and which rules hold outside subsystems.
+# Checks that docs/architecture.md has every rule, with the level and limit that it has
+# always and in the preset. It also has to say which language each is for, and which rules
+# hold outside subsystems.
 #
 # usage: cmake -P test/check_architecture_docs.cmake
 cmake_policy(VERSION 3.24)
@@ -9,24 +9,20 @@ include("${MODULE_DIR}/architecture.cmake")
 file(READ "${MODULE_DIR}/docs/architecture.md" DOCS)
 # The columns of the tables are lined up.
 string(REGEX REPLACE " +" " " DOCS "${DOCS}")
-file(READ "${MODULE_DIR}/architecture.cmake" CODE)
-string(REGEX MATCH "\n# arch_preset\\(recommended\\)\n.*\nfunction\\(arch_preset " COMMENT "${CODE}")
-
 set(PROBLEMS "")
-foreach(ENTRY IN LISTS _ARCH_PRESET_recommended)
+file(GLOB PRESET_FILES RELATIVE "${MODULE_DIR}/architecture/presets"
+    "${MODULE_DIR}/architecture/presets/*_preset.cmake")
+if(NOT "${PRESET_FILES}" STREQUAL "recommended_preset.cmake")
+    string(APPEND PROBLEMS "docs/architecture.md only has a column for recommended_preset.cmake, but architecture/presets/ has: ${PRESET_FILES}\n")
+endif()
+_arch_read_preset(PRESET_RULES recommended)
+foreach(ENTRY IN LISTS PRESET_RULES)
     string(REPLACE "=" ";" PARTS "${ENTRY}")
     list(POP_FRONT PARTS RULE)
     list(JOIN PARTS " " "PRESET_${RULE}")
     if(NOT "${RULE}" IN_LIST _ARCH_VALUE_RULES)
         string(APPEND PROBLEMS "the preset has ${RULE}, which isn't a rule\n")
     endif()
-    while(PARTS)
-        list(POP_BACK PARTS LEVEL LIMIT)
-        string(STRIP "${RULE} ${LIMIT}" IN_COMMENT)
-        if(NOT "${COMMENT}" MATCHES "#   ${LEVEL} [^\n]*(\n#        [^\n]*)* ${IN_COMMENT}[,\n]")
-            string(APPEND PROBLEMS "the comment of arch_preset() needs ${IN_COMMENT} at ${LEVEL}\n")
-        endif()
-    endwhile()
 endforeach()
 foreach(RULE IN LISTS _ARCH_VALUE_RULES)
     list(JOIN _ARCH_DEFAULT_${RULE} " " ALWAYS)

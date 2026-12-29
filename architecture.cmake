@@ -193,20 +193,6 @@ foreach(_ARCH_NAME ${_ARCH_CALL_RULES} MAX_COPIED_LINES REPEATED_DEFINITION UNDO
     set(_ARCH_DEFAULT_${_ARCH_NAME} OFF)
 endforeach()
 
-# What arch_preset() turns on, as <rule>=<level>, or <rule>=<limit>=<level> once or
-# twice. It only has rules that make sense without knowing the project.
-set(_ARCH_PRESETS recommended)
-set(_ARCH_PRESET_recommended
-    WRITABLE_GLOBAL=FAIL
-    HIDDEN_STATE=WARN LINKS_ALONE=WARN NEW_DEPENDENCY=WARN NEW_SUBSYSTEM=WARN
-    UNDOCUMENTED_API=WARN MAX_COPIED_LINES=10=WARN MAX_PUBLIC_FUNCTIONS=15=WARN=25=FAIL
-    MAX_ROUTING_COMPLEXITY=50%=WARN COULD_BE_PRIVATE=WARN IGNORABLE_RESULT=WARN
-    OWN_NAMESPACE=WARN RAW_OWNERSHIP=WARN NO_FILE_LOOPS=WARN
-    REPEATED_DEFINITION=INFO UNUSED_API=INFO API_GROWTH=INFO EXPOSED_LIBRARY=INFO
-    BOOLEAN_PARAMETER=INFO SINGLE_IMPLEMENTATION=INFO FOREIGN_WRITE=INFO
-    ONLY_USED_BY_ONE_CLASS=INFO BELONGS_ELSEWHERE=INFO SWAPPABLE_PARAMETERS=INFO
-    UNDOCUMENTED_POINTER=INFO)
-
 # What a policy with a value is made of, after its name. HARD_LEVEL and HARD_LIMIT are
 # the higher ones of two, and HELPERS is only for MAX_ROUTING_COMPLEXITY.
 set(_ARCH_LEVEL_KEYS LEVEL LIMIT HARD_LEVEL HARD_LIMIT HELPERS)
@@ -238,7 +224,7 @@ foreach(_ARCH_NAME RUNNER CHECKER SEPARATOR TOOLS NOTES
         CLANG_RULES FIELD_RULES CALL_RULES RESULT_RULES OWNER_RULES LEVEL_KEYS
         DEFAULT_HELPERS TYPE_RULES PATTERNS_IGNORABLE_RESULT PATTERNS_OWN_NAMESPACE
         FILE_CHECKER FILE_RULES LOOP_FINDER
-        PATTERN_RULES PRESETS PRESET_recommended PAGE_WRITER)
+        PATTERN_RULES PAGE_WRITER)
     set(_ARCH_${_ARCH_NAME} "${_ARCH_${_ARCH_NAME}}" CACHE INTERNAL "")
 endforeach()
 foreach(_ARCH_NAME IN LISTS _ARCH_STD_GROUPS)
@@ -962,19 +948,29 @@ function(_arch_match_thrown OUT_VAR)
         PARENT_SCOPE)
 endfunction()
 
+# One line of a preset file, such as architecture/presets/recommended_preset.cmake. It
+# takes what a policy takes after GLOBAL.
+function(arch_preset_rule RULE)
+    if(NOT DEFINED _ARCH_PRESET_RULES)
+        message(FATAL_ERROR "arch_preset_rule(${RULE}): this is only for preset files. Use arch_policy() in policies")
+    endif()
+    list(JOIN ARGV "=" ENTRY)
+    list(APPEND _ARCH_PRESET_RULES "${ENTRY}")
+    set(_ARCH_PRESET_RULES "${_ARCH_PRESET_RULES}" PARENT_SCOPE)
+endfunction()
+
+# Sets OUT_VAR to the rules of architecture/presets/<NAME>_preset.cmake, each as
+# <rule>=<level>, or <rule>=<limit>=<level> once or twice.
+function(_arch_read_preset OUT_VAR NAME)
+    set(_ARCH_PRESET_RULES "")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/architecture/presets/${NAME}_preset.cmake")
+    set(${OUT_VAR} "${_ARCH_PRESET_RULES}" PARENT_SCOPE)
+endfunction()
+
 # arch_preset(recommended)
 #
-# Turns on rules that most projects can use, besides those that always are on:
-#
-#   FAIL  WRITABLE_GLOBAL, MAX_PUBLIC_FUNCTIONS 25
-#   WARN  HIDDEN_STATE, LINKS_ALONE, NEW_DEPENDENCY, NEW_SUBSYSTEM, UNDOCUMENTED_API,
-#         MAX_COPIED_LINES 10, MAX_PUBLIC_FUNCTIONS 15, MAX_ROUTING_COMPLEXITY 50%,
-#         COULD_BE_PRIVATE, IGNORABLE_RESULT, OWN_NAMESPACE, RAW_OWNERSHIP,
-#         NO_FILE_LOOPS
-#   INFO  REPEATED_DEFINITION, UNUSED_API, API_GROWTH, EXPOSED_LIBRARY,
-#         BOOLEAN_PARAMETER, SINGLE_IMPLEMENTATION, FOREIGN_WRITE,
-#         ONLY_USED_BY_ONE_CLASS, BELONGS_ELSEWHERE, SWAPPABLE_PARAMETERS,
-#         UNDOCUMENTED_POINTER
+# Turns on rules that most projects can use, besides those that always are on. They are
+# listed in architecture/presets/recommended_preset.cmake.
 #
 # It is wider than GLOBAL, so any policy for the same rule replaces it, with BECAUSE if
 # it is looser. What depends on the project is left to it: its layers, who may use what,
@@ -984,16 +980,20 @@ function(arch_preset NAME)
         return()
     endif()
     _arch_get(EXISTING PRESET)
+    set(DIR "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/architecture/presets")
     if(ARGC GREATER 1)
         message(FATAL_ERROR "arch_preset(${NAME}): unknown arguments: ${ARGN}")
-    elseif(NOT NAME IN_LIST _ARCH_PRESETS)
-        list(JOIN _ARCH_PRESETS " " KNOWN)
+    elseif(NOT "${NAME}" MATCHES "^[A-Za-z_]+$" OR NOT EXISTS "${DIR}/${NAME}_preset.cmake")
+        file(GLOB KNOWN RELATIVE "${DIR}" "${DIR}/*_preset.cmake")
+        list(TRANSFORM KNOWN REPLACE "_preset[.]cmake$" "")
+        list(JOIN KNOWN " " KNOWN)
         message(FATAL_ERROR "arch_preset(${NAME}): there is no such preset. There are: ${KNOWN}")
     elseif(EXISTING)
         message(FATAL_ERROR "arch_preset(${NAME}): there already is arch_preset(${EXISTING})")
     endif()
     _arch_set(PRESET ${NAME})
-    foreach(ENTRY IN LISTS _ARCH_PRESET_${NAME})
+    _arch_read_preset(ENTRIES ${NAME})
+    foreach(ENTRY IN LISTS ENTRIES)
         string(REGEX MATCH "^([A-Z_]+)=(.+)$" IGNORED "${ENTRY}")
         string(REPLACE "=" ";" HOLDS "${CMAKE_MATCH_2}")
         _arch_set("PRESET_${CMAKE_MATCH_1}" "${HOLDS}")
