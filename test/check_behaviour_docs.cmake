@@ -6,7 +6,7 @@
 cmake_policy(VERSION 3.24)
 cmake_path(GET CMAKE_CURRENT_LIST_DIR PARENT_PATH MODULE_DIR)
 include("${MODULE_DIR}/behaviour.cmake")
-include("${MODULE_DIR}/behaviourChecks.cmake")
+include("${MODULE_DIR}/behaviour/behaviourChecks.cmake")
 file(READ "${MODULE_DIR}/docs/behaviour.md" DOCS)
 # The columns of the tables are lined up.
 string(REGEX REPLACE " +" " " DOCS "${DOCS}")

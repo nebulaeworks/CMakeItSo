@@ -324,7 +324,7 @@ run_check() {
     check=$1
     shift
     cmake "-DCHECK=$check" "-DSETTINGS=$build/architecture/settings.cmake" "$@" \
-        -P "$here/architectureCheck.cmake"
+        -P "$here/architecture/architectureCheck.cmake"
 }
 
 check_architecture() {

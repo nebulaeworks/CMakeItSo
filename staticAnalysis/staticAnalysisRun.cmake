@@ -8,12 +8,12 @@ cmake_minimum_required(VERSION 3.24)
 # The report looks for "warning:" and "error:", which GCC would translate.
 set(ENV{LC_ALL} C)
 
-include("${CMAKE_CURRENT_LIST_DIR}/fileLoops.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../common/fileLoops.cmake")
 
 # With behaviour policies, what the report needs to give each finding its level.
 if(BEHAVIOUR)
-    include("${CMAKE_CURRENT_LIST_DIR}/behaviour.cmake")
-    include("${CMAKE_CURRENT_LIST_DIR}/behaviourChecks.cmake")
+    include("${CMAKE_CURRENT_LIST_DIR}/../behaviour.cmake")
+    include("${CMAKE_CURRENT_LIST_DIR}/../behaviour/behaviourChecks.cmake")
     include("${BEHAVIOUR}")
 endif()
 

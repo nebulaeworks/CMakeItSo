@@ -100,7 +100,7 @@ function(add_coverage_target)
             -DSETTINGS=${CMAKE_BINARY_DIR}/architecture/settings.cmake
             -DREPORT=${SUMMARY}
             -DTOOL=gcovr-${GCOVR_VERSION}
-            -P ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/architectureCheck.cmake)
+            -P ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/architecture/architectureCheck.cmake)
     endif()
 
     add_custom_target(coverage

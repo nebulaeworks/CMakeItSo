@@ -72,13 +72,13 @@ set(ARCHITECTURE_ACCEPTED_FILE conf/architecture_accepted.txt CACHE STRING
 set(ARCHITECTURE_CLANG_ARGS "" CACHE STRING
     "What clang needs to understand the project besides the compiler's own arguments")
 
-set(_ARCH_RUNNER "${CMAKE_CURRENT_LIST_DIR}/architectureRun.cmake")
-set(_ARCH_CHECKER "${CMAKE_CURRENT_LIST_DIR}/architectureCheck.cmake")
-set(_ARCH_SYMBOL_CHECKER "${CMAKE_CURRENT_LIST_DIR}/architectureSymbols.cmake")
-set(_ARCH_FUNCTION_CHECKER "${CMAKE_CURRENT_LIST_DIR}/architectureFunctions.cmake")
-set(_ARCH_FILE_CHECKER "${CMAKE_CURRENT_LIST_DIR}/architectureFiles.cmake")
-set(_ARCH_LOOP_FINDER "${CMAKE_CURRENT_LIST_DIR}/fileLoops.cmake")
-set(_ARCH_PAGE_WRITER "${CMAKE_CURRENT_LIST_DIR}/architecturePage.cmake")
+set(_ARCH_RUNNER "${CMAKE_CURRENT_LIST_DIR}/architecture/architectureRun.cmake")
+set(_ARCH_CHECKER "${CMAKE_CURRENT_LIST_DIR}/architecture/architectureCheck.cmake")
+set(_ARCH_SYMBOL_CHECKER "${CMAKE_CURRENT_LIST_DIR}/architecture/architectureSymbols.cmake")
+set(_ARCH_FUNCTION_CHECKER "${CMAKE_CURRENT_LIST_DIR}/architecture/architectureFunctions.cmake")
+set(_ARCH_FILE_CHECKER "${CMAKE_CURRENT_LIST_DIR}/architecture/architectureFiles.cmake")
+set(_ARCH_LOOP_FINDER "${CMAKE_CURRENT_LIST_DIR}/common/fileLoops.cmake")
+set(_ARCH_PAGE_WRITER "${CMAKE_CURRENT_LIST_DIR}/architecture/architecturePage.cmake")
 include("${_ARCH_CHECKER}")
 
 # What each rule needs after its name, and which scopes it can have. Rules with

@@ -6,7 +6,7 @@ cmake_minimum_required(VERSION 3.24)
 
 get_filename_component(SOURCE_DIR "${CMAKE_CURRENT_LIST_DIR}" DIRECTORY)
 list(APPEND CMAKE_MODULE_PATH "${SOURCE_DIR}")
-include(behaviourChecks)
+include("${SOURCE_DIR}/behaviour/behaviourChecks.cmake")
 # For the names of the rules.
 include(behaviour)
 

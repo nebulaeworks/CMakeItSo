@@ -66,7 +66,7 @@ endif()
 
 option(BEHAVIOUR_ENFORCE "Enforce the project's behaviour policies" ON)
 
-include("${CMAKE_CURRENT_LIST_DIR}/architectureCheck.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/architecture/architectureCheck.cmake")
 
 set(_BEHAVIOUR_RULES MEMORY_ERROR UNINITIALISED LEAK BAD_ARITHMETIC LOSSY_CONVERSION
     MISSED_CASE IGNORED_FAILURE SUSPICIOUS_CODE MISSING_CONST WASTED_WORK NOT_PORTABLE
@@ -355,7 +355,7 @@ function(behaviour_policy SCOPE)
         endif()
         list(POP_FRONT REST CHECK_NAME)
         set(CALL "behaviour_policy(${WHERE} CHECK ${CHECK_NAME})")
-        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviour/behaviourChecks.cmake")
         behaviour_normalise_check(CHECK_NAME "" "${CHECK_NAME}")
         behaviour_find_rule(PLACE "${CHECK_NAME}")
         if("${PLACE}" MATCHES "^ARCHITECTURE;(.+)$")
@@ -380,7 +380,7 @@ function(behaviour_policy SCOPE)
         message(FATAL_ERROR "${CALL}: ${RULE_NAME} can only be AT PUSH")
     elseif("${AT}" STREQUAL "BUILD")
         # The build only has the compiler's warnings, and not GCC's analyzer.
-        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviour/behaviourChecks.cmake")
         if("${RULE_NAME}" STREQUAL "CHECK")
             set(WARNINGS "${CHECK_NAME}")
             set(PROBLEM "${CHECK_NAME} isn't a compiler warning")
@@ -490,7 +490,7 @@ function(_behaviour_is_later OUT_VAR SUBJECT POLICY OTHER)
     if("${SUBJECT}" MATCHES "^CHECK_(.+)$")
         set(CHECKS "${CMAKE_MATCH_1}")
     else()
-        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+        include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviour/behaviourChecks.cmake")
         set(NAMES ${_BEHAVIOUR_CHECKS_${SUBJECT}})
         list(TRANSFORM NAMES REPLACE "[|].*$" "")
         # Its checks are of three kinds, which have steps of their own, so one of each
@@ -904,7 +904,7 @@ function(_behaviour_add_build_flags)
     if("${BUILD_FILE}" STREQUAL "")
         return()
     endif()
-    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviour/behaviourChecks.cmake")
     include(CheckCompilerFlag)
 
     # GCC's analyzer doesn't run in the build.
@@ -1030,7 +1030,7 @@ endfunction()
 # Sets OUT_VAR to whether Flawfinder has to run. BEFORE_PUSH after it is as for
 # _behaviour_is_wanted().
 function(_behaviour_wants_flawfinder OUT_VAR)
-    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviour/behaviourChecks.cmake")
     _behaviour_is_wanted(IS_WANTED UNSAFE_CALL "" ${ARGN})
     get_property(NAMES GLOBAL PROPERTY _BEHAVIOUR_CHECK_NAMES)
     foreach(NAME IN LISTS NAMES)
@@ -1054,7 +1054,7 @@ function(_behaviour_find_check_warnings OUT_VAR LANGUAGE)
     if(NOT "${LANGUAGE}" IN_LIST LANGUAGES)
         return()
     endif()
-    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviour/behaviourChecks.cmake")
     include(CheckCompilerFlag)
 
     _behaviour_get(LOWEST PRESET_LIMIT_MAX_STACK_BYTES)
@@ -1109,7 +1109,7 @@ endfunction()
 # and has what the report needs to know written to the file SETTINGS. GCC is the C compiler
 # if it is GCC, and else empty. Which checks there are, the tools say themselves.
 function(_behaviour_find_tool_checks PREFIX TIDY CPPCHECK GCC SETTINGS)
-    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviour/behaviourChecks.cmake")
 
     execute_process(COMMAND "${TIDY}" "--config={}" --list-checks "--checks=*"
         OUTPUT_VARIABLE OUTPUT COMMAND_ERROR_IS_FATAL ANY)
@@ -1386,7 +1386,7 @@ endfunction()
 # is for none: its rule, or its CHECK with each rule that the check belongs to, and
 # for a rule also the checks of it that have a CHECK of their own elsewhere.
 function(_behaviour_find_subjects OUT_VAR NUMBER)
-    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviourChecks.cmake")
+    include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/behaviour/behaviourChecks.cmake")
     foreach(KEY SCOPE NAME SUBJECT)
         _behaviour_get(${KEY} "POLICY_${NUMBER}_${KEY}")
     endforeach()
