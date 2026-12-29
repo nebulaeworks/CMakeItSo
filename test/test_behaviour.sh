@@ -472,7 +472,9 @@ rejected "a pattern outside the project" "'behaviour_policy(PATHS /usr/* LEAK FA
 rejected "a directory as a pattern" "'behaviour_policy(PATHS src/ LEAK FAIL)'" \
     "write src/* for what is in it"
 rejected "an unknown preset" "'behaviour_preset(strict)'" \
-    "behaviour_preset(strict): there is no such preset. There are: recommended embedded"
+    "behaviour_preset(strict): there is no such preset. There are: embedded recommended"
+rejected "a line of a preset" "'behaviour_preset_rule(LEAK WARN)'" \
+    "behaviour_preset_rule(LEAK): this is only for preset files. Use behaviour_policy()"
 rejected "two presets" "'behaviour_preset(recommended)' 'behaviour_preset(recommended)'" \
     "there already is behaviour_preset(recommended)"
 rejected "a preset with more" "'behaviour_preset(recommended WARN)'" \

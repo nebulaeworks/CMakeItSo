@@ -1,6 +1,6 @@
 # Checks that docs/behaviour.md has every rule, with its level and number in each preset
 # and which language it is for, and every check that is about architecture with the rule
-# there. The comment at the top of behaviour.cmake has to say what the presets set.
+# there.
 #
 # usage: cmake -P test/check_behaviour_docs.cmake
 cmake_policy(VERSION 3.24)
@@ -10,14 +10,23 @@ include("${MODULE_DIR}/behaviour/behaviourChecks.cmake")
 file(READ "${MODULE_DIR}/docs/behaviour.md" DOCS)
 # The columns of the tables are lined up.
 string(REGEX REPLACE " +" " " DOCS "${DOCS}")
-file(READ "${MODULE_DIR}/behaviour.cmake" CODE)
-string(REGEX MATCH "^.*\ncmake_policy\\(VERSION" COMMENT "${CODE}")
+# In the order of the columns in the docs.
+set(PRESETS recommended embedded)
 
 set(PROBLEMS "")
+file(GLOB PRESET_FILES RELATIVE "${MODULE_DIR}/behaviour/presets"
+    "${MODULE_DIR}/behaviour/presets/*_preset.cmake")
+set(EXPECTED_FILES ${PRESETS})
+list(TRANSFORM EXPECTED_FILES APPEND "_preset.cmake")
+list(SORT EXPECTED_FILES)
+if(NOT "${PRESET_FILES}" STREQUAL "${EXPECTED_FILES}")
+    string(APPEND PROBLEMS "docs/behaviour.md has columns for ${PRESETS}, but behaviour/presets/ has: ${PRESET_FILES}\n")
+endif()
 set(HEADING "\n| Rule | For |")
-foreach(PRESET IN LISTS _BEHAVIOUR_PRESETS)
+foreach(PRESET IN LISTS PRESETS)
     string(APPEND HEADING " ${PRESET} |")
-    foreach(ENTRY IN LISTS _BEHAVIOUR_PRESET_${PRESET})
+    _behaviour_read_preset(PRESET_RULES ${PRESET})
+    foreach(ENTRY IN LISTS PRESET_RULES)
         string(REPLACE "=" ";" PARTS "${ENTRY}")
         list(POP_FRONT PARTS RULE)
         list(POP_BACK PARTS LEVEL)
@@ -26,10 +35,6 @@ foreach(PRESET IN LISTS _BEHAVIOUR_PRESETS)
             string(APPEND PROBLEMS "the preset ${PRESET} has ${RULE}, which isn't a rule\n")
         endif()
         string(STRIP "${LIMIT} ${LEVEL}" "${PRESET}_${RULE}")
-        string(STRIP "${RULE} ${LIMIT}" IN_COMMENT)
-        if(NOT "${COMMENT}" MATCHES "#   ${LEVEL} [^\n]*(\n#        [^\n]*)* ${IN_COMMENT}[,\n]")
-            string(APPEND PROBLEMS "the comment at the top of behaviour.cmake needs ${IN_COMMENT} at ${LEVEL}\n")
-        endif()
     endforeach()
 endforeach()
 string(FIND "${DOCS}" "${HEADING}" AT)
@@ -38,7 +43,7 @@ if(AT EQUAL -1)
 endif()
 foreach(RULE IN LISTS _BEHAVIOUR_RULES)
     set(ROW "")
-    foreach(PRESET IN LISTS _BEHAVIOUR_PRESETS)
+    foreach(PRESET IN LISTS PRESETS)
         set(CELL "${${PRESET}_${RULE}}")
         if(NOT "${CELL}" STREQUAL "")
             string(PREPEND CELL " ")
