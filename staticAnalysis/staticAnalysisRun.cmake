@@ -17,6 +17,12 @@ if(BEHAVIOUR)
     include("${BEHAVIOUR}")
 endif()
 
+# With style policies, what it needs to give a formatting finding its level.
+if(STYLE)
+    include("${CMAKE_CURRENT_LIST_DIR}/../style.cmake")
+    include("${STYLE}")
+endif()
+
 # Takes the first line off TEXT_VAR and puts it in LINE_VAR. Code is full of
 # semicolons and brackets, which CMake's lists would split or join.
 function(take_line TEXT_VAR LINE_VAR)
@@ -612,17 +618,32 @@ function(find_own_place OUT_VAR TEXT)
     endforeach()
 endfunction()
 
-# Reads the findings that are kept into REVIEWED_<n>_{PATH,CHECK,CODE,LINE}, and their
-# number into REVIEWED_COUNT. Without behaviour policies they are reviewed findings, as
-# <path> | <check> | <the line of code>. With them they are accepted findings, as
-# <rule> | <path> | <reason> | <the line of code>, where the code comes last as it can
-# contain |, and the rule can be the name of a check. Entries that can't be read go to
-# ERRORS.
+# Reads the findings that are kept into REVIEWED_<n>_{PATH,CHECK,CODE,LINE,SIDE,NAME}, and
+# their number into REVIEWED_COUNT. SIDE says which findings an entry is for: behaviour or
+# style, or nothing for those without a level where there are no behaviour policies.
 macro(read_reviewed)
     set(REVIEWED_COUNT 0)
+    # The side of the entries for what has no level.
+    set(KEPT_SIDE "")
+    if(BEHAVIOUR)
+        set(KEPT_SIDE behaviour)
+    endif()
+    set(ENTRY_SIDE "${KEPT_SIDE}")
+    read_entries("${REVIEWED}" "${REVIEWED_NAME}" "${KEPT_SIDE}")
+    if(STYLE)
+        read_entries("${STYLE_ACCEPTED}" "${STYLE_ACCEPTED_NAME}" style)
+    endif()
+endmacro()
+
+# Adds the entries of the file ENTRIES_FILE, which messages call ENTRIES_NAME. Without a
+# side they are reviewed findings, as <path> | <check> | <the line of code>. With one they
+# are accepted findings, as <rule> | <path> | <reason> | <the line of code>, where the code
+# comes last as it can contain |, and the rule can be the name of a check. Entries that
+# can't be read go to ERRORS.
+macro(read_entries ENTRIES_FILE ENTRIES_NAME ENTRIES_SIDE)
     set(TEXT "")
-    if(EXISTS "${REVIEWED}")
-        file(READ "${REVIEWED}" TEXT)
+    if(EXISTS "${ENTRIES_FILE}")
+        file(READ "${ENTRIES_FILE}" TEXT)
     endif()
     set(LINE_NUMBER 0)
     while(NOT TEXT STREQUAL "")
@@ -634,14 +655,20 @@ macro(read_reviewed)
         set(ENTRY_PATH "")
         set(ENTRY_CHECK "")
         set(ENTRY_CODE "")
-        if(BEHAVIOUR)
+        if(NOT "${ENTRIES_SIDE}" STREQUAL "")
             set(ENTRY_REASON "")
             if(LINE MATCHES "^([^|]*)\\|([^|]*)\\|([^|]*)\\|(.*)$")
                 string(STRIP "${CMAKE_MATCH_1}" ENTRY_CHECK)
                 string(STRIP "${CMAKE_MATCH_2}" ENTRY_PATH)
                 string(STRIP "${CMAKE_MATCH_3}" ENTRY_REASON)
                 string(STRIP "${CMAKE_MATCH_4}" ENTRY_CODE)
-                behaviour_normalise_check(ENTRY_CHECK "" "${ENTRY_CHECK}")
+                if("${ENTRIES_SIDE}" STREQUAL "style")
+                    # FORMAT, as a policy has it, or format, as a finding does.
+                    string(TOLOWER "${ENTRY_CHECK}" ENTRY_CHECK)
+                    string(REPLACE "_" "-" ENTRY_CHECK "${ENTRY_CHECK}")
+                else()
+                    behaviour_normalise_check(ENTRY_CHECK "" "${ENTRY_CHECK}")
+                endif()
             endif()
             # A finding suggests a line with <why ...> in it.
             if("${ENTRY_REASON}" MATCHES "^(<.*>)?$")
@@ -658,19 +685,21 @@ macro(read_reviewed)
             set(REVIEWED_${REVIEWED_COUNT}_CHECK "${ENTRY_CHECK}")
             set(REVIEWED_${REVIEWED_COUNT}_CODE "${ENTRY_CODE}")
             set(REVIEWED_${REVIEWED_COUNT}_LINE ${LINE_NUMBER})
+            set(REVIEWED_${REVIEWED_COUNT}_SIDE "${ENTRIES_SIDE}")
+            set(REVIEWED_${REVIEWED_COUNT}_NAME "${ENTRIES_NAME}")
             set(REVIEWED_${REVIEWED_COUNT}_USED FALSE)
             set(REVIEWED_${REVIEWED_COUNT}_REFUSED FALSE)
             math(EXPR REVIEWED_COUNT "${REVIEWED_COUNT} + 1")
         else()
-            if(BEHAVIOUR)
-                _arch_format(ENTRY_FINDING FAIL "${REVIEWED_NAME}:${LINE_NUMBER}"
+            if(NOT "${ENTRIES_SIDE}" STREQUAL "")
+                _arch_format(ENTRY_FINDING FAIL "${ENTRIES_NAME}:${LINE_NUMBER}"
                     "this has to be <rule> | <path> | <reason> | <the line of code>, with a reason"
                     accepted "" ""
                     "a warning that is accepted without a reason is just ignored."
                     "Fix what the warning is about, and remove this line."
                     "Write down why it is right in this case.")
             else()
-                set(ENTRY_FINDING "${REVIEWED_NAME}:${LINE_NUMBER}: error: expected <path> | <check> | <the line of code> [reviewed]\n")
+                set(ENTRY_FINDING "${ENTRIES_NAME}:${LINE_NUMBER}: error: expected <path> | <check> | <the line of code> [reviewed]\n")
             endif()
             string(APPEND FINDINGS "${ENTRY_FINDING}")
             string(APPEND ERRORS "${ENTRY_FINDING}")
@@ -775,11 +804,12 @@ macro(find_reviewed)
         string(REPLACE "," ";" CHECK_NAMES "${CMAKE_MATCH_1}")
     endif()
     list(REMOVE_ITEM CHECK_NAMES tool-failed clang-diagnostic-error syntaxError)
+    set(ENTRY_SIDE "${KEPT_SIDE}")
     match_review()
 endmacro()
 
-# Sets IS_REVIEWED to whether an entry with one of CHECK_NAMES covers the line at PLACE,
-# and MATCHED_ENTRY to that entry, which is marked as used.
+# Sets IS_REVIEWED to whether an entry of ENTRY_SIDE with one of CHECK_NAMES covers the
+# line at PLACE, and MATCHED_ENTRY to that entry, which is marked as used.
 macro(match_review)
     set(IS_REVIEWED FALSE)
     string(REGEX MATCH "^(.*):([0-9]+)$" MATCHED_PLACE "${PLACE}")
@@ -787,7 +817,8 @@ macro(match_review)
     set(REVIEW_LINE "${CMAKE_MATCH_2}")
     set(INDEX 0)
     while(INDEX LESS REVIEWED_COUNT)
-        if(REVIEWED_${INDEX}_CHECK IN_LIST CHECK_NAMES)
+        if("${REVIEWED_${INDEX}_SIDE}" STREQUAL "${ENTRY_SIDE}"
+           AND REVIEWED_${INDEX}_CHECK IN_LIST CHECK_NAMES)
             path_matches(MATCHED "${REVIEW_FILE}" "${REVIEWED_${INDEX}_PATH}")
             if(MATCHED AND NOT REVIEWED_${INDEX}_CODE STREQUAL "*")
                 code_at(REVIEW_CODE "${REVIEW_FILE}" ${REVIEW_LINE})
@@ -814,14 +845,14 @@ endmacro()
 
 # Reports the entries for findings that no longer turn up.
 macro(find_unused_reviews)
-    set(ENTRY_TAG reviewed)
-    if(BEHAVIOUR)
-        set(ENTRY_TAG accepted)
-    endif()
     set(INDEX 0)
     while(INDEX LESS REVIEWED_COUNT)
         if(NOT REVIEWED_${INDEX}_USED)
-            set(ENTRY_FINDING "${REVIEWED_NAME}:${REVIEWED_${INDEX}_LINE}: warning: this entry no longer matches anything; remove or update it [${ENTRY_TAG}]\n")
+            set(ENTRY_TAG reviewed)
+            if(NOT "${REVIEWED_${INDEX}_SIDE}" STREQUAL "")
+                set(ENTRY_TAG accepted)
+            endif()
+            set(ENTRY_FINDING "${REVIEWED_${INDEX}_NAME}:${REVIEWED_${INDEX}_LINE}: warning: this entry no longer matches anything; remove or update it [${ENTRY_TAG}]\n")
             string(APPEND FINDINGS "${ENTRY_FINDING}")
             string(APPEND REPORT_FINDINGS "${ENTRY_FINDING}")
             string(REPLACE " warning: " " " ENTRY_FINDING "${ENTRY_FINDING}")
@@ -947,6 +978,63 @@ macro(find_level)
     endif()
 endmacro()
 
+# Sets OUT_VAR to the headers that the C sources include, from the lists that their compiler
+# checks have written.
+function(find_c_includes OUT_VAR)
+    set(FOUND)
+    file(STRINGS "${RESULTS_LIST}" RESULT_FILES)
+    foreach(RESULT_FILE IN LISTS RESULT_FILES)
+        if(NOT RESULT_FILE MATCHES "/static-analysis/compiler/.*[.]c[.]txt$"
+           OR NOT EXISTS "${RESULT_FILE}.d")
+            continue()
+        endif()
+        file(READ "${RESULT_FILE}.d" TEXT)
+        # A rule of make: <result>: <source> <header>..., where a backslash goes before a
+        # space in a path, and at the end of a line that goes on.
+        string(REGEX REPLACE "\\\\\r?\n" " " TEXT "${TEXT}")
+        string(REGEX REPLACE "^.*[.]c[.]txt:" "" TEXT "${TEXT}")
+        string(ASCII 1 SPACE)
+        string(REPLACE "\\ " "${SPACE}" TEXT "${TEXT}")
+        string(REPLACE "\\#" "#" TEXT "${TEXT}")
+        string(REGEX REPLACE "[ \t\r\n]+" ";" PATHS "${TEXT}")
+        foreach(PATH IN LISTS PATHS)
+            string(REPLACE "${SPACE}" " " PATH "${PATH}")
+            if(NOT "${PATH}" STREQUAL "")
+                cmake_path(ABSOLUTE_PATH PATH BASE_DIRECTORY "${BUILD_DIR}" NORMALIZE)
+                list(APPEND FOUND "${PATH}")
+            endif()
+        endforeach()
+    endforeach()
+    list(REMOVE_DUPLICATES FOUND)
+    set(${OUT_VAR} "${FOUND}" PARENT_SCOPE)
+endfunction()
+
+# With style policies, what a formatting finding is worth depends on what they say about
+# FORMAT at PLACE. Where a preset or a policy gives it a level, sets what find_level() does.
+# Where none does, the finding is as it is without them.
+macro(find_style_level)
+    string(REGEX REPLACE ":[0-9]+$" "" STYLE_FILE "${PLACE}")
+    cmake_path(ABSOLUTE_PATH STYLE_FILE BASE_DIRECTORY "${SOURCE_DIR}" NORMALIZE
+        OUTPUT_VARIABLE STYLE_PATH)
+    # Only a header needs what the C sources include, which is read once.
+    if(STYLE_PATH MATCHES "[.]h$" AND NOT HAS_C_INCLUDES)
+        find_c_includes(C_INCLUDES)
+        set(HAS_C_INCLUDES TRUE)
+    endif()
+    _style_find_language(STYLE_LANGUAGE "${STYLE_PATH}" "${C_INCLUDES}")
+    _style_find_level(IS FORMAT ${STYLE_LANGUAGE} "${STYLE_FILE}")
+    _policies_get(style PRESET_LEVEL PRESET_FORMAT)
+    if(NOT "${IS_WHERE}" STREQUAL "" OR NOT "${PRESET_LEVEL}" STREQUAL "")
+        set(FOUND_SIDE style)
+        set(FOUND_LEVEL "${IS_LEVEL}")
+        set(FOUND_LABEL format)
+        set(FOUND_RULE FORMAT)
+        set(FOUND_WHY "${IS_WHY}")
+        set(FOUND_INSTEAD "${IS_INSTEAD}")
+        set(TAGS clang-format)
+    endif()
+endmacro()
+
 # Writes into the first line of a finding with a level that is left out, and so isn't
 # merged with any other, the severity of its level, the names of its checks and its rule.
 macro(apply_level)
@@ -970,8 +1058,8 @@ macro(apply_level)
     endif()
 endmacro()
 
-# With behaviour policies, the findings of a rule on one line are one, whatever the tools
-# say. Adds FINDING, which has a level, to those of its line in MERGED. They are written
+# With policies, the findings of a rule on one line are one, whatever the tools say.
+# Adds FINDING, which has a level, to those of its line in MERGED. They are written
 # once all the results have been read, as another tool may say the same. The text is that
 # of the first tool in this order: the compiler, clang-tidy, the Clang analyzer, Cppcheck
 # and Flawfinder. The level is the highest, and BECAUSE and INSTEAD are those that go
@@ -981,6 +1069,7 @@ macro(collect_finding)
     if(NOT ID IN_LIST MERGED)
         list(APPEND MERGED ${ID})
         set(MERGED_${ID}_LABEL "${FOUND_LABEL}")
+        set(MERGED_${ID}_SIDE "${FOUND_SIDE}")
         set(MERGED_${ID}_RULE "${FOUND_RULE}")
         set(MERGED_${ID}_PLACE "${PLACE}")
         set(MERGED_${ID}_RANK -1)
@@ -1037,9 +1126,11 @@ macro(write_collected)
         if("${RULE_NAME}" STREQUAL "")
             set(RULE_NAME STYLE)
         endif()
+        set(ENTRY_SIDE "${MERGED_${ID}_SIDE}")
+        string(TOUPPER "${ENTRY_SIDE}" SIDE_PREFIX)
         foreach(KEY_NAME WHY INSTEAD)
             if("${MERGED_${ID}_${KEY_NAME}}" STREQUAL "")
-                set(MERGED_${ID}_${KEY_NAME} "${_BEHAVIOUR_${KEY_NAME}_${RULE_NAME}}")
+                set(MERGED_${ID}_${KEY_NAME} "${_${SIDE_PREFIX}_${KEY_NAME}_${RULE_NAME}}")
             endif()
             # Each line of a finding but the first is indented.
             string(REPLACE "\n" " " MERGED_${ID}_${KEY_NAME} "${MERGED_${ID}_${KEY_NAME}}")
@@ -1068,12 +1159,15 @@ macro(write_collected)
             string(REGEX REPLACE ":[0-9]+$" "" KEEP_PATH "${PLACE}")
             string(REGEX REPLACE "^.*:" "" PLACE_LINE "${PLACE}")
             code_at(KEEP_CODE "${KEEP_PATH}" ${PLACE_LINE})
-            if("${KEEP_CODE}" STREQUAL "")
+            # A formatting finding is about the whole file, not the line that it is at.
+            if("${KEEP_CODE}" STREQUAL "" OR "${RULE_NAME}" STREQUAL "FORMAT")
                 set(KEEP_CODE "*")
             endif()
         endif()
         file_finding()
     endforeach()
+    # What comes after these has no level, or is behaviour's.
+    set(ENTRY_SIDE "${KEPT_SIDE}")
 endmacro()
 
 # Puts BLOCK, a finding of FILED_LABEL at FILED_LEVEL, where it belongs, unless an entry
@@ -1081,26 +1175,37 @@ endmacro()
 # the entry that would, for KEEP_PATH and KEEP_CODE. One at FAIL can't be accepted, which is
 # said with where it is, FILED_AT. SAID only goes to the report file.
 macro(file_finding)
+    # The file and the command of the side that the finding is of.
+    set(FILED_KEPT_NAME "${REVIEWED_NAME}")
+    set(FILED_COMMAND behaviour_policy)
+    if("${ENTRY_SIDE}" STREQUAL "style")
+        set(FILED_KEPT_NAME "${STYLE_ACCEPTED_NAME}")
+        set(FILED_COMMAND style_policy)
+    endif()
     if(IS_REVIEWED AND "${FILED_LEVEL}" STREQUAL "WARN")
-        string(APPEND REVIEWED_FINDINGS "${BLOCK}${SAID}")
+        if("${ENTRY_SIDE}" STREQUAL "style")
+            string(APPEND STYLE_ACCEPTED_FINDINGS "${BLOCK}${SAID}")
+        else()
+            string(APPEND REVIEWED_FINDINGS "${BLOCK}${SAID}")
+        endif()
     else()
         if(IS_REVIEWED AND "${FILED_LEVEL}" STREQUAL "FAIL"
            AND NOT REVIEWED_${MATCHED_ENTRY}_REFUSED)
             # Once for each entry, however many findings it is for.
             set(REVIEWED_${MATCHED_ENTRY}_REFUSED TRUE)
             _arch_format(ENTRY_FINDING FAIL
-                "${REVIEWED_NAME}:${REVIEWED_${MATCHED_ENTRY}_LINE}"
+                "${FILED_KEPT_NAME}:${REVIEWED_${MATCHED_ENTRY}_LINE}"
                 "${FILED_LABEL} is FAIL at ${FILED_AT}, which can't be accepted"
                 accepted "" ""
                 "a policy at FAIL has no exceptions."
                 "Fix what the finding is about, and remove this line."
-                "If it has to stay, change the policy with behaviour_policy(), and say why with BECAUSE.")
+                "If it has to stay, change the policy with ${FILED_COMMAND}(), and say why with BECAUSE.")
             string(APPEND FINDINGS "${ENTRY_FINDING}")
             string(APPEND REPORT_FINDINGS "${ENTRY_FINDING}")
             string(APPEND ERRORS "${ENTRY_FINDING}")
             math(EXPR COUNT "${COUNT} + 1")
         elseif("${FILED_LEVEL}" STREQUAL "WARN")
-            string(APPEND BLOCK "    To keep it, add this to ${REVIEWED_NAME}, with the reason:\n"
+            string(APPEND BLOCK "    To keep it, add this to ${FILED_KEPT_NAME}, with the reason:\n"
                 "      ${FILED_LABEL} | ${KEEP_PATH} | <why it is right here> | ${KEEP_CODE}\n")
         endif()
         set(FULL "${BLOCK}${SAID}")
@@ -1545,6 +1650,7 @@ macro(finish_finding)
         endif()
 
         set(FOUND_LEVEL "")
+        set(FOUND_SIDE "")
         set(TAGS)
         if(BEHAVIOUR)
             if(MESSAGE MATCHES "frame-larger-than=?\\]$" AND PLACE MATCHES "^(.*):([0-9]+)$")
@@ -1553,6 +1659,12 @@ macro(finish_finding)
                 set(PLACE "${PLACE_PATH}:${PLACE_LINE}")
             endif()
             find_level()
+            if(NOT "${FOUND_LEVEL}" STREQUAL "")
+                set(FOUND_SIDE behaviour)
+            endif()
+        endif()
+        if(STYLE AND "${FOUND_LEVEL}" STREQUAL "" AND MESSAGE MATCHES "\\[clang-format\\]$")
+            find_style_level()
         endif()
 
         set(HAS_LEVEL FALSE)
@@ -1614,13 +1726,20 @@ endmacro()
 #
 # <REPORT>-summary.txt is for the check script: the number of findings, with
 # /<number of notes> if there are any, the number of warnings left out, and the file
-# that reviewed or accepted findings go in, then the findings with the errors first.
+# that reviewed or accepted findings go in, with that of style after a tab where there are
+# style policies, then the findings with the errors first.
 # Each takes one line, or more if the others are indented.
 # The script sets STATIC_ANALYSIS_QUIET, to have nothing printed and only real
 # failures fail.
 function(report)
     file(RELATIVE_PATH BUILD_SUBDIR "${SOURCE_DIR}" "${BUILD_DIR}")
     file(RELATIVE_PATH REVIEWED_NAME "${SOURCE_DIR}" "${REVIEWED}")
+    if(STYLE)
+        file(RELATIVE_PATH STYLE_ACCEPTED_NAME "${SOURCE_DIR}" "${STYLE_ACCEPTED}")
+    endif()
+    set(STYLE_ACCEPTED_FINDINGS "")
+    set(HAS_C_INCLUDES FALSE)
+    set(C_INCLUDES)
     file(STRINGS "${RESULTS_LIST}" RESULT_FILES)
     set(SEEN)
     set(COUNT 0)
@@ -1699,7 +1818,12 @@ function(report)
             string(REPLACE " notes," " note," NOTES_LINE "${NOTES_LINE}")
         endif()
     endif()
-    file(WRITE "${REPORT}-summary.txt" "${COUNTS} ${LEFT_OUT_COUNT} ${REVIEWED_NAME}\n${ERRORS}${WARNINGS}")
+    # With style policies, their file of accepted findings follows, after a tab.
+    set(KEPT_NAMES "${REVIEWED_NAME}")
+    if(STYLE)
+        string(APPEND KEPT_NAMES "\t${STYLE_ACCEPTED_NAME}")
+    endif()
+    file(WRITE "${REPORT}-summary.txt" "${COUNTS} ${LEFT_OUT_COUNT} ${KEPT_NAMES}\n${ERRORS}${WARNINGS}")
     set(REPORT_TEXT "${REPORT_FINDINGS}${HIGHEST}\n")
     if(NOTES)
         string(APPEND REPORT_TEXT "\nNotes, as the behaviour policies have these at INFO:\n\n${NOTES}")
@@ -1710,6 +1834,10 @@ function(report)
             set(KEPT Accepted)
         endif()
         string(APPEND REPORT_TEXT "\n${KEPT}, as ${REVIEWED_NAME} says:\n\n${REVIEWED_FINDINGS}")
+    endif()
+    if(STYLE_ACCEPTED_FINDINGS)
+        string(APPEND REPORT_TEXT
+            "\nAccepted, as ${STYLE_ACCEPTED_NAME} says:\n\n${STYLE_ACCEPTED_FINDINGS}")
     endif()
     if(LEFT_OUT_COUNT GREATER 0)
         string(APPEND REPORT_TEXT "\nLeft out, as they are about dependencies' code:\n\n${LEFT_OUT}")
@@ -1748,6 +1876,9 @@ function(report)
             message(NOTICE "Fix findings in the code. A warning that is right to keep goes in ${REVIEWED_NAME}, with the reason:\n  <rule> | <path> | <reason> | <the line of code>")
         else()
             message(NOTICE "Fix findings in the code. If one is wrong, add it to ${REVIEWED_NAME} with the reason:\n  <path> | <check> | <the line of code>")
+        endif()
+        if(STYLE)
+            message(NOTICE "A style warning that is right to keep goes in ${STYLE_ACCEPTED_NAME}, with the reason:\n  <rule> | <path> | <reason> | <the line of code>")
         endif()
         if(SANITIZED_FAILED)
             message(NOTICE "${FAILURE}")

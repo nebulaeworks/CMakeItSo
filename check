@@ -477,8 +477,17 @@ findings=0
 notes=0
 left_out=0
 open=0
+style_accepted=
 if [ -f "$summary" ]; then
     read -r findings left_out reviewed <"$summary"
+    # With style policies, their file of accepted findings follows, after a tab.
+    tab=$(printf '\t')
+    case $reviewed in
+    *"$tab"*)
+        style_accepted=${reviewed#*"$tab"}
+        reviewed=${reviewed%"$tab"*}
+        ;;
+    esac
     # With behaviour policies, the number of notes can come after that of findings.
     case $findings in
     */*)
@@ -487,6 +496,7 @@ if [ -f "$summary" ]; then
         ;;
     esac
     list_reasons "$reviewed"
+    [ -z "$style_accepted" ] || list_reasons "$style_accepted"
     tail -n +2 "$summary" >"$results/$kind-shown.txt"
     errors=$findings
     warnings=0
@@ -521,6 +531,10 @@ if [ "$findings" -gt 0 ]; then
         echo "  <path> | <check> | <the line of code>"
         ;;
     esac
+    if [ -n "$style_accepted" ]; then
+        echo "A style warning that is right to keep goes in $style_accepted, with the reason:"
+        echo "  <rule> | <path> | <reason> | <the line of code>"
+    fi
 elif [ $status -eq 0 ]; then
     echo "No findings"
 fi

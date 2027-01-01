@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Copies the style fixture, changes one thing in each copy, and checks what configuring
-# it says.
+# it says, or `check quick` and `check full`. The cases about the policy language only
+# configure the copy.
 #
 # usage: test/test_style.sh [<part of a case's name>]
 #
-# Runs every case with Ninja and with Makefiles, several at the same time.
+# Runs every case with Ninja and with Makefiles, several at the same time. It needs
+# clang-format, clang-tidy and Cppcheck.
 set -uo pipefail
 
 test_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -12,10 +14,28 @@ suite=style
 fixture=$test_dir/fixtures/style
 only=${1:-}
 . "$test_dir/harness.sh"
+# Many cases run at the same time.
+export CMAKEITSO_JOBS=2
 
+# A change can replace it, to run a check. It ends as the check does: pass without
+# findings, findings with some, and stuck if the check couldn't finish.
+run_check() { :; }
+# A change can replace it, to look at more than what the check prints.
+afterwards() { :; }
 run_steps() {
     [[ -e cmake ]] || ln -s "${test_dir%/*}" cmake
-    eval "cmake -G '$generator' -S . -B build $args" || result=configure
+    know_compilers build/sanitized
+    if ! eval "cmake -G '$generator' -S . -B build $args"; then
+        result=configure
+        return
+    fi
+    run_check
+    case $? in
+    0) ;;
+    1) result=findings ;;
+    *) result=stuck ;;
+    esac
+    afterwards
 }
 policies() { printf '%s\n' "$@" > style_policies.cmake; }
 # policy <name> <expected> <policies> <patterns...>
@@ -211,5 +231,186 @@ levels "the stricter of two groups" \
      'style_policy(GROUP sound NOUN_NAME WARN)'" \
     '"NOUN_NAME C wire/src/wire.c"' \
     "NOUN_NAME C wire/src/wire.c is FAIL, by [GROUP portable] []"
+
+# ---- Formatting --------------------------------------------------------------
+
+# quick <name> <expected> <change> <patterns...>
+quick() { check_with quick "$@"; }
+full() { check_with full "$@"; }
+check_with() {
+    local kind=$1 name=$2 expected=$3 change=$4
+    shift 4
+    check "$kind: $name" "$expected" "" "run_check() { cmake/check $kind --all; } && $change" "$@"
+}
+# Each puts a space too many in a file.
+unformat_c() { replace src/scale.c "int whole = 100" "int  whole = 100"; }
+unformat_cpp() { replace src/label.cpp "return std" "return  std"; }
+unformat_h() { replace include/kit/scale.h "int scaleValue" "int  scaleValue"; }
+unformat_hpp() { replace include/kit/label.hpp "std::string formatLabel" "std::string  formatLabel"; }
+unformat_test() { replace test/kit_test.cpp "return scale_correct" "return  scale_correct"; }
+accept() { last conf/style_accepted.txt "$1"; }
+
+preset="'style_preset(recommended)'"
+warn="'style_policy(GLOBAL FORMAT WARN BECAUSE \"w\")'"
+at_warn="policies $preset $warn && unformat_c"
+c_finding="src/scale.c:1: error: not formatted; build the format target to fix it [format]"
+c_warning="src/scale.c:1: warning: not formatted; build the format target to fix it [format]"
+as_before="src/scale.c:1: not formatted; build the format target to fix it [clang-format]"
+
+quick "nothing to report" pass "true" "No findings" "!warning"
+full "nothing to report" pass "true" "No findings" "!src/"
+
+quick "formatting at FAIL" findings "unformat_c" "$c_finding" \
+    "Seen by: clang-format Why: code that is laid out in one way" \
+    "Instead: Build the format target" "1 finding." "!To keep it"
+full "formatting in C++, headers and tests" findings \
+    "unformat_cpp && unformat_h && unformat_hpp && unformat_test" \
+    "src/label.cpp:1: error: not formatted" "include/kit/scale.h:1: error: not formatted" \
+    "include/kit/label.hpp:1: error: not formatted" \
+    "test/kit_test.cpp:1: error: not formatted" "4 findings."
+quick "formatting at WARN" findings \
+    "policies $preset 'style_policy(GLOBAL FORMAT WARN BECAUSE \"w\" INSTEAD \"i\")' && unformat_c" \
+    "$c_warning" "Why: w Instead: i" \
+    "To keep it, add this to conf/style_accepted.txt, with the reason:" \
+    "format | src/scale.c | <why it is right here> | *" "1 finding." \
+    "A style warning that is right to keep goes in conf/style_accepted.txt"
+full "formatting at WARN" findings "$at_warn" "$c_warning" "1 finding."
+quick "formatting at OFF" pass \
+    "policies $preset 'style_policy(GLOBAL FORMAT OFF BECAUSE \"o\")' && unformat_c" \
+    "No findings" "!not formatted"
+full "formatting at OFF" pass \
+    "policies $preset 'style_policy(GLOBAL FORMAT OFF BECAUSE \"o\")' && unformat_c" \
+    "No findings" "!not formatted"
+quick "formatting at OFF for some files" findings \
+    "policies $preset 'style_policy(PATHS test/* FORMAT OFF BECAUSE \"t\")' &&
+        unformat_c && unformat_test" \
+    "$c_finding" "!test/kit_test.cpp" "1 finding."
+quick "a level for some files, and none elsewhere" findings \
+    "policies 'style_policy(PATHS src/scale.c FORMAT FAIL)' && unformat_c && unformat_cpp" \
+    "$c_finding" "src/label.cpp:1: not formatted; build the format target to fix it [clang-format]" \
+    "2 findings."
+
+# Where nothing says what level FORMAT has, it is as without style policies.
+nothing_about_it="policies 'style_policy(GLOBAL NOUN_NAME WARN)' && unformat_c"
+quick "no level for formatting" findings "$nothing_about_it" "$as_before" "1 finding." \
+    "add it to conf/reviewed.txt" "!To keep it"
+quick "no level for formatting, and reviewed" pass \
+    "$nothing_about_it && last conf/reviewed.txt 'src/scale.c | clang-format | *'" "No findings"
+quick "no policies" findings "policies '' && unformat_c" "$as_before" "!style_accepted"
+check "quick: turned off" findings "-DSTYLE_ENFORCE=OFF" \
+    "run_check() { cmake/check quick --all; } && unformat_c" "$as_before" "!style_accepted"
+
+# ---- The language ------------------------------------------------------------
+
+for_c="policies $preset 'style_policy(LANGUAGE C FORMAT WARN BECAUSE \"c\")'"
+quick "a level for one language" findings "$for_c && unformat_c && unformat_cpp" \
+    "$c_warning" "src/label.cpp:1: error: not formatted" "2 findings."
+quick "a header that a C source includes" findings "$for_c && unformat_h && unformat_hpp" \
+    "include/kit/scale.h:1: warning: not formatted" \
+    "include/kit/label.hpp:1: error: not formatted" "2 findings."
+cxx_header='printf "%s\n" "#pragma once" "int  only_here;" > include/kit/only.h &&
+    replace src/label.cpp "#include \"kit/label.hpp\"" "#include \"kit/label.hpp\"
+#include \"kit/only.h\""'
+quick "a .h header that only C++ includes" findings "$for_c && $cxx_header" \
+    "include/kit/only.h:1: error: not formatted" "1 finding."
+c_project='replace CMakeLists.txt "LANGUAGES C CXX" "LANGUAGES C" &&
+    rm src/label.cpp test/kit_test.cpp include/kit/label.hpp &&
+    printf "%s\n" "int main(void) { return 0; }" > test/kit_test.c &&
+    printf "%s\n" "#pragma once" "int  unused_here(void);" > include/kit/unused.h'
+quick "a header in a project without C++" findings "$for_c && $c_project" \
+    "include/kit/unused.h:1: warning: not formatted" "1 finding."
+
+# A subsystem in C, with a header that no source includes, and two groups.
+wire='mkdir -p wire/src wire/include &&
+    echo "int getWireId(void) { return 1; }" > wire/src/wire.c &&
+    printf "%s\n" "#pragma once" "int  getWireId(void);" > wire/include/wire.h &&
+    replace CMakeLists.txt "include(sanitizers)" "include(sanitizers)
+include(architecture)
+add_subsystem(wire PURPOSE \"w\" SOURCES wire/src/wire.c PUBLIC_HEADERS wire/include/wire.h)
+arch_group(portable SUBSYSTEMS wire)" &&
+    replace CMakeLists.txt "SOURCE_DIRS include src" "SOURCE_DIRS include src wire"'
+quick "a header of a subsystem in C" findings "$for_c && $wire" \
+    "wire/include/wire.h:1: warning: not formatted" "1 finding."
+quick "a level for a subsystem" findings \
+    "policies $preset 'style_policy(SUBSYSTEM wire FORMAT WARN BECAUSE \"s\")' && $wire && unformat_c" \
+    "wire/include/wire.h:1: warning: not formatted" "$c_finding" "Why: s"
+quick "a level for a group" findings \
+    "policies $preset 'style_policy(GROUP portable FORMAT WARN BECAUSE \"g\")' && $wire && unformat_c" \
+    "wire/include/wire.h:1: warning: not formatted" "$c_finding" "Why: g"
+
+# ---- Accepted findings -------------------------------------------------------
+
+show_report='afterwards() { cat build/static-analysis/quick-report.txt; }'
+quick "an accepted finding" pass \
+    "$at_warn && accept 'format | src/scale.c | generated | *' && $show_report" \
+    "No findings" "Accepted, as conf/style_accepted.txt says:" "$c_warning"
+full "an accepted finding" pass \
+    "$at_warn && accept '# why
+FORMAT | src/* | generated | /**'" "No findings"
+quick "an accepted finding without a reason" findings \
+    "$at_warn && accept 'format | src/scale.c | <why it is right here> | *'" \
+    "conf/style_accepted.txt:1: error:" \
+    "this has to be <rule> | <path> | <reason> | <the line of code>, with a reason" \
+    "$c_warning" "2 findings."
+quick "an accepted finding at FAIL" findings \
+    "unformat_c && accept 'format | src/scale.c | generated | *'" "$c_finding" \
+    "conf/style_accepted.txt:1: error: format is FAIL at src/scale.c:1, which can't be accepted" \
+    "change the policy with style_policy()" "2 findings."
+unused="policies $preset $warn && accept 'format | src/scale.c | generated | *'"
+full "an entry that matches nothing" findings "$unused" \
+    "conf/style_accepted.txt:1: this entry no longer matches anything; remove or update it [accepted]" \
+    "1 finding."
+quick "an entry that matches nothing" pass "$unused" "No findings"
+full "reviewed.txt can't accept a finding with a level" findings \
+    "unformat_c && last conf/reviewed.txt 'src/scale.c | clang-format | *'" "$c_finding" \
+    "conf/reviewed.txt:1: this entry no longer matches anything" "2 findings."
+
+# ---- With behaviour policies too ---------------------------------------------
+
+both='printf "%s\n" "HeaderFilterRegex: /(include|src|test)/" > conf/clang-tidy &&
+    replace CMakeLists.txt "include(style_policies.cmake)" "include(style_policies.cmake)
+include(behaviour)
+include(behaviour_policies.cmake)" &&
+    printf "%s\n" "behaviour_preset(recommended)" > behaviour_policies.cmake'
+unused_variable='last src/scale.c "
+int twice(int value);
+/** */
+int twice(int value) {
+    int half = value / 2;
+    return value * 2;
+}"'
+quick "behaviour and style findings" findings "$both && $at_warn && $unused_variable" \
+    "$c_warning" "[suspicious-code]" "2 findings." \
+    "A warning that is right to keep goes in conf/behaviour_accepted.txt" \
+    "A style warning that is right to keep goes in conf/style_accepted.txt"
+quick "each side accepts its own" pass \
+    "$both && $at_warn && $unused_variable && accept 'format | src/scale.c | r | *' &&
+        last conf/behaviour_accepted.txt 'suspicious-code | src/scale.c | r | int half = value / 2;'" \
+    "No findings"
+quick "neither side accepts the other's" findings \
+    "$both && $at_warn && $unused_variable &&
+        accept 'suspicious-code | src/scale.c | r | int half = value / 2;' &&
+        last conf/behaviour_accepted.txt 'clang-format | src/scale.c | r | *'" \
+    "$c_warning" "2 findings."
+
+# ---- For a commit ------------------------------------------------------------
+
+# Commits the fixture, so that a case can stage its changes.
+committed='git add CMakeLists.txt style_policies.cmake conf src include test &&
+    git -c user.name=t -c user.email=t@example.invalid commit -qm kept'
+staged_check='run_check() { cmake/check quick --all --staged "$PWD/.git/index"; }'
+check "a commit: a finding in a file that isn't staged" findings "" \
+    "policies $preset $warn && $committed && unformat_c && unformat_cpp &&
+        git add src/scale.c && $staged_check" \
+    "In files with nothing staged, so these only stop the push: src/label.cpp:1: warning:" \
+    "For this commit: src/scale.c:1: warning:"
+check "a commit: only findings that aren't staged" pass "" \
+    "policies $preset $warn && $committed && unformat_cpp && $staged_check" \
+    "In files with nothing staged, so these only stop the push: src/label.cpp:1: warning:"
+check "a commit: a new reason" pass "" \
+    "policies $preset $warn && $committed && unformat_c &&
+        accept 'format | src/scale.c | generated | *' &&
+        git add src/scale.c conf/style_accepted.txt && $staged_check" \
+    "This commit adds reasons to conf/style_accepted.txt: format | src/scale.c | generated | *"
 
 finish

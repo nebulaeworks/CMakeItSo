@@ -1,0 +1,3 @@
+# The style cases are about style, so one check will do. clang-tidy stops where none is on.
+Checks: '-*,clang-diagnostic-*,bugprone-assert-side-effect'
+HeaderFilterRegex: '/(include|src|test)/'

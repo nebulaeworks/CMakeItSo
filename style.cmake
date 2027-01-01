@@ -14,11 +14,20 @@
 #       BECAUSE "tests say it themselves")
 #
 # Include the policies before add_static_analysis(). Only the policies of the top-level
-# project count. -DSTYLE_ENFORCE=OFF turns them off. Nothing is checked yet: the policies
-# say what level each rule has, and where.
+# project count. -DSTYLE_ENFORCE=OFF turns them off. Of the rules, only FORMAT is checked
+# so far: the others have levels, but nothing that finds them.
 #
 # style_preset() sets the levels that are listed in style/presets/<name>_preset.cmake.
-# Without a preset, everything is OFF that the project doesn't set.
+# Without a preset, everything is OFF that the project doesn't set, but formatting.
+#
+# FORMAT is what add_static_analysis() has clang-format check. Where a preset or a policy
+# gives it a level, that holds, and an accepted finding goes in style_accepted.txt, in the
+# configuration directory of add_static_analysis():
+#
+#   <rule> | <path> | <reason> | <the line of code>
+#
+# A formatting finding is about the whole file, so * stands for its code. Where nothing
+# says what level FORMAT has, formatting is checked as it is without style policies.
 cmake_policy(VERSION 3.24)
 if(POLICY CMP0174)
     # Empty arguments stay empty.
@@ -135,6 +144,9 @@ endfunction()
 #            WARN  stops a commit, unless it is accepted with a reason
 #            OFF   isn't checked
 #
+# The findings that the policy holds for say why it matters with the text of BECAUSE, and
+# what to do with that of INSTEAD, where the policy has them.
+#
 # The narrowest scope that has the rule wins, in the order above. Of two groups, the
 # stricter one does, and of two patterns, the longer one. A policy that is looser than what
 # holds without it needs BECAUSE, and where a wider one is FINAL, nothing narrower may be
@@ -185,6 +197,90 @@ function(_style_find_level PREFIX RULE_NAME LANGUAGE PATH)
     endforeach()
 endfunction()
 
+# Sets OUT_VAR to the language of the file at PATH, which is whole: C or CXX. A .h file is
+# C if a C source includes it, as C_INCLUDES says, or if it is in a subsystem whose headers
+# are for C, or if the project has no C++.
+function(_style_find_language OUT_VAR PATH C_INCLUDES)
+    set(${OUT_VAR} CXX PARENT_SCOPE)
+    get_property(C_HEADERS GLOBAL PROPERTY _STYLE_C_HEADERS)
+    get_property(ONLY_C GLOBAL PROPERTY _STYLE_ONLY_C)
+    if("${PATH}" MATCHES "[.]c$"
+       OR ("${PATH}" MATCHES "[.]h$"
+           AND (ONLY_C OR "${PATH}" IN_LIST C_HEADERS OR "${PATH}" IN_LIST C_INCLUDES)))
+        set(${OUT_VAR} C PARENT_SCOPE)
+    endif()
+endfunction()
+
+# ---- For the report ----------------------------------------------------------
+
+# Writes what _style_find_level() and _style_find_language() read to the file that the
+# report includes. The report runs as `cmake -P`, which knows nothing of the project, so
+# the subsystems and groups are written out as well.
+function(_style_write_settings)
+    _policies_get(style SETTINGS SETTINGS_FILE)
+    if("${SETTINGS}" STREQUAL "")
+        return()
+    endif()
+
+    set(PROPERTIES _STYLE_PATTERNS _STYLE_COUNT _STYLE_C_HEADERS _STYLE_ONLY_C
+        _ARCH_SUBSYSTEMS _ARCH_GROUPS)
+    foreach(RULE_NAME IN LISTS _STYLE_RULES)
+        list(APPEND PROPERTIES _STYLE_PRESET_${RULE_NAME})
+    endforeach()
+    _policies_get(style COUNT COUNT)
+    if(COUNT)
+        foreach(NUMBER RANGE 1 ${COUNT})
+            foreach(KEY SCOPE NAME SUBJECT)
+                _policies_get(style ${KEY} "POLICY_${NUMBER}_${KEY}")
+            endforeach()
+            list(APPEND PROPERTIES "_STYLE_SET_${SCOPE}_${NAME}_${SUBJECT}")
+            foreach(KEY IN LISTS _STYLE_KEYS ITEMS SCOPE NAME SUBJECT BECAUSE INSTEAD)
+                list(APPEND PROPERTIES "_STYLE_POLICY_${NUMBER}_${KEY}")
+            endforeach()
+        endforeach()
+    endif()
+    set(C_HEADERS)
+    get_property(SUBSYSTEMS GLOBAL PROPERTY _ARCH_SUBSYSTEMS)
+    foreach(SUBSYSTEM IN LISTS SUBSYSTEMS)
+        foreach(KEY ENFORCED PUBLIC_HEADERS SHARED_HEADERS SOURCES)
+            list(APPEND PROPERTIES "_ARCH_${KEY}_${SUBSYSTEM}")
+        endforeach()
+        if(COMMAND _arch_has_c_headers)
+            _arch_has_c_headers(HAS_C ${SUBSYSTEM})
+            if(HAS_C)
+                foreach(KEY PUBLIC_HEADERS SHARED_HEADERS)
+                    get_property(HEADERS GLOBAL PROPERTY "_ARCH_${KEY}_${SUBSYSTEM}")
+                    list(APPEND C_HEADERS ${HEADERS})
+                endforeach()
+            endif()
+        endif()
+    endforeach()
+    set_property(GLOBAL PROPERTY _STYLE_C_HEADERS "${C_HEADERS}")
+    if(NOT CMAKE_CXX_COMPILER_LOADED)
+        set_property(GLOBAL PROPERTY _STYLE_ONLY_C TRUE)
+    endif()
+
+    set(TEXT "set(CMAKE_SOURCE_DIR [=====[${CMAKE_SOURCE_DIR}]=====])\n")
+    string(APPEND TEXT "set(CMAKE_BINARY_DIR [=====[${CMAKE_BINARY_DIR}]=====])\n")
+    foreach(PROPERTY IN LISTS PROPERTIES)
+        get_property(VALUE GLOBAL PROPERTY "${PROPERTY}")
+        if(NOT "${VALUE}" STREQUAL "")
+            string(APPEND TEXT
+                "set_property(GLOBAL PROPERTY [=====[${PROPERTY}]=====] [=====[${VALUE}]=====])\n")
+        endif()
+    endforeach()
+    get_property(GROUPS GLOBAL PROPERTY _ARCH_GROUPS)
+    foreach(GROUP IN LISTS GROUPS)
+        get_property(NAMES GLOBAL PROPERTY "_ARCH_GROUP_${GROUP}_SUBSYSTEMS")
+        if(NAMES)
+            _arch_expand(MEMBERS ${NAMES})
+            string(APPEND TEXT
+                "set_property(GLOBAL PROPERTY _ARCH_GROUP_${GROUP}_SUBSYSTEMS [=====[${MEMBERS}]=====])\n")
+        endif()
+    endforeach()
+    file(WRITE "${SETTINGS}" "${TEXT}")
+endfunction()
+
 # ---- Once the project has been read ------------------------------------------
 
 # Checks what can only be checked once all of the project has been read: that the checks
@@ -200,4 +296,5 @@ function(_style_finish)
     foreach(NAMES_LANGUAGE IN LISTS _STYLE_LANGUAGES)
         _policies_check_all(style)
     endforeach()
+    _style_write_settings()
 endfunction()

@@ -162,6 +162,11 @@ endfunction()
 #     check if only one has found it. The reason can't contain |. The rest is as
 #     in reviewed.txt. A finding at FAIL can't be accepted.
 #
+#   style_accepted.txt
+#                 with style policies (see style.cmake), the accepted style findings,
+#                 as in behaviour_accepted.txt. Where they give FORMAT a level, only
+#                 this file accepts a formatting finding.
+#
 # Call it after the targets are defined and add_sanitized_build_type() has
 # been called. It needs CMAKE_EXPORT_COMPILE_COMMANDS to be ON.
 function(add_static_analysis)
@@ -180,12 +185,17 @@ function(add_static_analysis)
     # The behaviour and style policies are those of the top-level project, and have all
     # been declared by now: behaviour_policy() and style_policy() stop if they come later.
     set(HAS_POLICIES FALSE)
+    set(HAS_STYLE FALSE)
     if(PROJECT_IS_TOP_LEVEL)
         set_property(GLOBAL PROPERTY _STYLE_ANALYSIS_ADDED TRUE)
         set_property(GLOBAL PROPERTY _BEHAVIOUR_ANALYSIS_ADDED TRUE)
         get_property(IS_DECLARED GLOBAL PROPERTY _BEHAVIOUR_STARTED)
         if(IS_DECLARED AND BEHAVIOUR_ENFORCE)
             set(HAS_POLICIES TRUE)
+        endif()
+        get_property(IS_STYLE_DECLARED GLOBAL PROPERTY _STYLE_STARTED)
+        if(IS_STYLE_DECLARED AND STYLE_ENFORCE)
+            set(HAS_STYLE TRUE)
         endif()
     endif()
     if(HAS_POLICIES AND EXISTS "${CONFIG_DIR}/clang-tidy")
@@ -323,6 +333,13 @@ function(add_static_analysis)
         foreach(ID IN LISTS WANTED_CPPCHECK_OFF)
             list(APPEND CPPCHECK_SUPPRESSIONS "--suppress=${ID}")
         endforeach()
+    endif()
+    if(HAS_STYLE)
+        # style.cmake writes the policies there once all of the project has been read.
+        set(STYLE_SETTINGS "${RESULTS_DIR}/style/report.cmake")
+        _policies_set(style SETTINGS_FILE "${STYLE_SETTINGS}")
+        list(APPEND REPORT_ARGS "-DSTYLE=${STYLE_SETTINGS}"
+            "-DSTYLE_ACCEPTED=${CONFIG_DIR}/style_accepted.txt")
     endif()
     _add_policy_dependency(TIDY_QUICK_DEPENDS ${HAS_POLICIES} tidy-quick "${TIDY_QUICK_ARGS}")
     _add_policy_dependency(TIDY_FULL_DEPENDS ${HAS_POLICIES} tidy-full "${TIDY_FULL_ARGS}")
