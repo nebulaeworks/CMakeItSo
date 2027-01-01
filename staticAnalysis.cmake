@@ -177,10 +177,11 @@ function(add_static_analysis)
         message(FATAL_ERROR "add_static_analysis() needs CMAKE_EXPORT_COMPILE_COMMANDS to be ON")
     endif()
 
-    # The behaviour policies are those of the top-level project, and have all been
-    # declared by now: behaviour_policy() stops if it comes later.
+    # The behaviour and style policies are those of the top-level project, and have all
+    # been declared by now: behaviour_policy() and style_policy() stop if they come later.
     set(HAS_POLICIES FALSE)
     if(PROJECT_IS_TOP_LEVEL)
+        set_property(GLOBAL PROPERTY _STYLE_ANALYSIS_ADDED TRUE)
         set_property(GLOBAL PROPERTY _BEHAVIOUR_ANALYSIS_ADDED TRUE)
         get_property(IS_DECLARED GLOBAL PROPERTY _BEHAVIOUR_STARTED)
         if(IS_DECLARED AND BEHAVIOUR_ENFORCE)
