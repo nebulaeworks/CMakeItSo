@@ -1,0 +1,660 @@
+# What the sides of the policies share: how a policy is declared, and which one holds
+# where. A side, such as behaviour (see behaviour.cmake), has its own commands and rules,
+# and calls these with its name, which is what its commands and messages start with, and,
+# in capitals, its global properties and variables.
+#
+# A side sets these in the cache, so that they are there in the deferred call:
+#   _<SIDE>_RULES        its rules
+#   _<SIDE>_SCOPES       its scopes, from the widest to the narrowest, with GLOBAL first.
+#                        Those after it take a name
+#   _<SIDE>_KEYS         what a policy has besides its reason, with LEVEL among them
+#   _<SIDE>_OPTIONS      those of the keys that a policy gives with a keyword of its own
+#   _<SIDE>_PRESET_KEY   the key that a preset gives between the rule and the level, or
+#                        empty
+# It has _<side>_finish(), which runs once the top-level project has been read, and may
+# have:
+#   _<side>_is_looser(OUT SUBJECT POLICY OTHER)    if levels aren't all that is compared
+#   _<side>_break_tie(OUT SUBJECT POLICY OTHER)    whether POLICY is the looser of two of
+#                                                  which neither is by is_looser
+#   _<side>_find_delay(OUT_LOOSER OUT_HOW SUBJECT POLICY OTHER)
+#                                                  another way to be looser, and what the
+#                                                  message says about it
+#   _<side>_find_subjects(OUT NUMBER)              what a policy is about, each as
+#                                                  <rule>|<part>, with "-" for none
+# A policy is for a subject: a rule, or a part of one, which is narrower. A side with parts
+# also has these macros, which take the prefixes of the variables of two policies:
+#   _<side>_hold_part(HOLDS NEW)    sets in HOLDS what the policy NEW of a part changes
+#   _<side>_fill_part(NEW WIDE)     sets in NEW what a part takes from what is wider
+#
+# They need architecture/architectureCheck.cmake, which is included here.
+cmake_policy(VERSION 3.24)
+if(POLICY CMP0174)
+    # Empty arguments stay empty.
+    cmake_policy(SET CMP0174 NEW)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/../architecture/architectureCheck.cmake")
+
+# ---- Declarations ------------------------------------------------------------
+
+# The declarations are kept in global properties, as they come from any
+# directory, in any order.
+macro(_policies_get SIDE OUT_VAR KEY)
+    string(TOUPPER "${SIDE}" _POLICIES_SIDE)
+    get_property(${OUT_VAR} GLOBAL PROPERTY "_${_POLICIES_SIDE}_${KEY}")
+endmacro()
+
+function(_policies_set SIDE KEY VALUE)
+    string(TOUPPER "${SIDE}" PREFIX)
+    set_property(GLOBAL PROPERTY "_${PREFIX}_${KEY}" "${VALUE}")
+endfunction()
+
+# Has _<side>_finish() run once the top-level project has been read.
+function(_policies_start SIDE)
+    _policies_get(${SIDE} HAS_STARTED STARTED)
+    if(NOT HAS_STARTED)
+        _policies_set(${SIDE} STARTED TRUE)
+        # Written out first, as a deferred call would read SIDE when it runs.
+        cmake_language(EVAL CODE
+            "cmake_language(DEFER DIRECTORY [==[${CMAKE_SOURCE_DIR}]==] CALL _${SIDE}_finish)")
+    endif()
+endfunction()
+
+# Stops if add_static_analysis() has been called, as it has chosen the checks by then.
+function(_policies_check_order SIDE CALL)
+    string(TOUPPER "${SIDE}" PREFIX)
+    get_property(IS_ADDED GLOBAL PROPERTY _${PREFIX}_ANALYSIS_ADDED)
+    if(IS_ADDED AND ${PREFIX}_ENFORCE)
+        message(FATAL_ERROR "${CALL} has to come before add_static_analysis()")
+    endif()
+endfunction()
+
+# Stops if there are policies, but nothing would check them.
+function(_policies_check_added SIDE)
+    string(TOUPPER "${SIDE}" PREFIX)
+    get_property(IS_ADDED GLOBAL PROPERTY _${PREFIX}_ANALYSIS_ADDED)
+    if(NOT IS_ADDED)
+        message(FATAL_ERROR "There are ${SIDE} policies, but add_static_analysis() is never called, so nothing would check them")
+    endif()
+endfunction()
+
+# ---- Presets -----------------------------------------------------------------
+
+# One line of a preset file. Call it from <side>_preset_rule(), which has to pass on
+# _<SIDE>_PRESET_RULES.
+function(_policies_preset_rule SIDE RULE_NAME)
+    string(TOUPPER "${SIDE}" PREFIX)
+    if(NOT DEFINED _${PREFIX}_PRESET_RULES)
+        message(FATAL_ERROR "${SIDE}_preset_rule(${RULE_NAME}): this is only for preset files. Use ${SIDE}_policy() in policies")
+    endif()
+    set(PARTS "${RULE_NAME}" ${ARGN})
+    list(JOIN PARTS "=" ENTRY)
+    list(APPEND _${PREFIX}_PRESET_RULES "${ENTRY}")
+    set(_${PREFIX}_PRESET_RULES "${_${PREFIX}_PRESET_RULES}" PARENT_SCOPE)
+endfunction()
+
+# Sets OUT_VAR to the rules of DIR/<NAME>_preset.cmake, each as <rule>=<level>, or
+# <rule>=<value>=<level> where the preset gives the side's preset key.
+function(_policies_read_preset SIDE OUT_VAR DIR NAME)
+    string(TOUPPER "${SIDE}" PREFIX)
+    set(_${PREFIX}_PRESET_RULES "")
+    include("${DIR}/${NAME}_preset.cmake")
+    set(${OUT_VAR} "${_${PREFIX}_PRESET_RULES}" PARENT_SCOPE)
+endfunction()
+
+# <side>_preset(<name>), with the preset files in DIR.
+function(_policies_preset SIDE DIR NAME)
+    if(NOT PROJECT_IS_TOP_LEVEL)
+        return()
+    endif()
+    string(TOUPPER "${SIDE}" PREFIX)
+    _policies_get(${SIDE} EXISTING PRESET)
+    if(ARGC GREATER 3)
+        message(FATAL_ERROR "${SIDE}_preset(${NAME}): unknown arguments: ${ARGN}")
+    elseif(NOT "${NAME}" MATCHES "^[A-Za-z_]+$" OR NOT EXISTS "${DIR}/${NAME}_preset.cmake")
+        file(GLOB KNOWN RELATIVE "${DIR}" "${DIR}/*_preset.cmake")
+        list(TRANSFORM KNOWN REPLACE "_preset[.]cmake$" "")
+        list(JOIN KNOWN " " KNOWN)
+        message(FATAL_ERROR "${SIDE}_preset(${NAME}): there is no such preset. There are: ${KNOWN}")
+    elseif(EXISTING)
+        message(FATAL_ERROR "${SIDE}_preset(${NAME}): there already is ${SIDE}_preset(${EXISTING})")
+    endif()
+    _policies_check_order(${SIDE} "${SIDE}_preset(${NAME})")
+    _policies_set(${SIDE} PRESET ${NAME})
+    _policies_read_preset(${SIDE} ENTRIES "${DIR}" ${NAME})
+    set(KEY "${_${PREFIX}_PRESET_KEY}")
+    foreach(ENTRY IN LISTS ENTRIES)
+        string(REPLACE "=" ";" PARTS "${ENTRY}")
+        list(POP_FRONT PARTS RULE_NAME)
+        list(POP_BACK PARTS LEVEL)
+        _policies_set(${SIDE} "PRESET_${RULE_NAME}" ${LEVEL})
+        if(NOT "${KEY}" STREQUAL "")
+            _policies_set(${SIDE} "PRESET_${KEY}_${RULE_NAME}" "${PARTS}")
+        endif()
+    endforeach()
+    _policies_start(${SIDE})
+endfunction()
+
+# ---- Reading a policy --------------------------------------------------------
+
+# <side>_policy() parses its arguments with cmake_parse_arguments(), which has to be in it,
+# with FINAL as an option, and BECAUSE, INSTEAD and the side's OPTIONS with one value each.
+# Then it calls these, and _policies_add() last.
+
+# Reads the scope, and its name, from SCOPE and the unparsed arguments. Sets OUT_WHERE to
+# both, as messages have them, OUT_NAME to the name, and OUT_REST to the arguments after it.
+function(_policies_read_scope SIDE OUT_WHERE OUT_NAME OUT_REST SCOPE)
+    string(TOUPPER "${SIDE}" PREFIX)
+    set(NAMED ${_${PREFIX}_SCOPES})
+    list(REMOVE_ITEM NAMED GLOBAL)
+    set(REST ${ARGN})
+    set(NAME "")
+    if("${SCOPE}" IN_LIST NAMED)
+        list(POP_FRONT REST NAME)
+    elseif(NOT "${SCOPE}" STREQUAL "GLOBAL")
+        list(POP_BACK NAMED LAST)
+        list(JOIN NAMED ", " NAMED)
+        message(FATAL_ERROR "${SIDE}_policy(${SCOPE}): the scope has to be GLOBAL, or ${NAMED} or ${LAST} with a name")
+    endif()
+    set(WHERE "${SCOPE}")
+    if(NOT "${NAME}" STREQUAL "")
+        set(WHERE "${SCOPE} ${NAME}")
+    endif()
+
+    if("${SCOPE}" STREQUAL "PATHS")
+        string(REGEX REPLACE "^([.]/)+" "" NAME "${NAME}")
+        set(WHERE "PATHS ${NAME}")
+        set(NEXT "")
+        if(NOT "${REST}" STREQUAL "")
+            list(GET REST 0 NEXT)
+        endif()
+        _arch_check_pattern("${SIDE}_policy(${WHERE})" "${NAME}" "${NEXT}")
+    endif()
+
+    if("${REST}" STREQUAL "")
+        message(FATAL_ERROR "${SIDE}_policy(${WHERE}) needs a rule and a level")
+    endif()
+    set(${OUT_WHERE} "${WHERE}" PARENT_SCOPE)
+    set(${OUT_NAME} "${NAME}" PARENT_SCOPE)
+    set(${OUT_REST} "${REST}" PARENT_SCOPE)
+endfunction()
+
+# Stops if the side has no rule RULE_NAME.
+function(_policies_check_rule SIDE CALL RULE_NAME)
+    string(TOUPPER "${SIDE}" PREFIX)
+    if(NOT "${RULE_NAME}" IN_LIST _${PREFIX}_RULES)
+        list(JOIN _${PREFIX}_RULES " " KNOWN)
+        message(FATAL_ERROR "${CALL}: there is no such rule. There are: ${KNOWN}")
+    endif()
+endfunction()
+
+# Stops if a keyword of the caller's arguments has no value.
+function(_policies_check_values CALL)
+    foreach(KEY IN LISTS ARG_KEYWORDS_MISSING_VALUES)
+        message(FATAL_ERROR "${CALL}: ${KEY} needs a value")
+    endforeach()
+endfunction()
+
+# Sets OUT_LEVEL to the level, which the arguments end in, and OUT_REST to those before it.
+function(_policies_read_level SIDE OUT_LEVEL OUT_REST CALL)
+    string(TOUPPER "${SIDE}" PREFIX)
+    set(REST ${ARGN})
+    set(LEVEL "")
+    # A list that only has OFF is false to if(), so compare the text.
+    if(NOT "${REST}" STREQUAL "")
+        list(POP_BACK REST LEVEL)
+    endif()
+    if(NOT "${LEVEL}" MATCHES "^(FAIL|WARN|INFO|OFF)$")
+        set(KEYWORDS ${_${PREFIX}_OPTIONS} BECAUSE INSTEAD)
+        list(JOIN KEYWORDS ", " KEYWORDS)
+        message(FATAL_ERROR "${CALL} has to end in FAIL, WARN, INFO or OFF, before ${KEYWORDS} and FINAL")
+    endif()
+    set(${OUT_LEVEL} "${LEVEL}" PARENT_SCOPE)
+    set(${OUT_REST} "${REST}" PARENT_SCOPE)
+endfunction()
+
+# Keeps the policy CALL for SUBJECT in SCOPE and NAME. The caller has its keys in
+# NEW_<key>, and its keyword arguments in ARG_<keyword>.
+function(_policies_add SIDE SCOPE NAME SUBJECT CALL)
+    string(TOUPPER "${SIDE}" PREFIX)
+    _policies_check_order(${SIDE} "${CALL}")
+
+    _policies_get(${SIDE} EXISTING "SET_${SCOPE}_${NAME}_${SUBJECT}")
+    if(EXISTING)
+        message(FATAL_ERROR "${CALL} has already been set")
+    endif()
+    _policies_get(${SIDE} NUMBER COUNT)
+    if("${NUMBER}" STREQUAL "")
+        set(NUMBER 0)
+    endif()
+    math(EXPR NUMBER "${NUMBER} + 1")
+    _policies_set(${SIDE} COUNT ${NUMBER})
+    _policies_set(${SIDE} "SET_${SCOPE}_${NAME}_${SUBJECT}" ${NUMBER})
+    if("${SCOPE}" STREQUAL "PATHS")
+        set_property(GLOBAL APPEND PROPERTY _${PREFIX}_PATTERNS "${NAME}")
+    endif()
+    set_property(GLOBAL APPEND PROPERTY _${PREFIX}_PLACES "${SCOPE}|${NAME}")
+    foreach(KEY SCOPE NAME SUBJECT CALL)
+        _policies_set(${SIDE} "POLICY_${NUMBER}_${KEY}" "${${KEY}}")
+    endforeach()
+    foreach(KEY IN LISTS _${PREFIX}_KEYS)
+        if(NOT KEY IN_LIST _${PREFIX}_OPTIONS)
+            _policies_set(${SIDE} "POLICY_${NUMBER}_${KEY}" "${NEW_${KEY}}")
+        endif()
+    endforeach()
+    foreach(KEY IN LISTS _${PREFIX}_OPTIONS ITEMS BECAUSE INSTEAD FINAL)
+        _policies_set(${SIDE} "POLICY_${NUMBER}_${KEY}" "${ARG_${KEY}}")
+    endforeach()
+    _policies_start(${SIDE})
+endfunction()
+
+# ---- What holds where --------------------------------------------------------
+
+# Sets <PREFIX>_<key> to what the policy with NUMBER has there.
+macro(_policies_read_policy SIDE PREFIX NUMBER)
+    string(TOUPPER "${SIDE}" _POLICIES_SIDE)
+    foreach(_POLICIES_KEY IN LISTS _${_POLICIES_SIDE}_KEYS)
+        _policies_get(${SIDE} ${PREFIX}_${_POLICIES_KEY} "POLICY_${NUMBER}_${_POLICIES_KEY}")
+    endforeach()
+endmacro()
+
+# Sets OUT_VAR to whether POLICY is looser than OTHER, two policies for SUBJECT.
+function(_policies_is_looser SIDE OUT_VAR SUBJECT POLICY OTHER)
+    if(COMMAND _${SIDE}_is_looser)
+        cmake_language(CALL _${SIDE}_is_looser IS_LOOSER "${SUBJECT}" ${POLICY} ${OTHER})
+    else()
+        _arch_is_looser(IS_LOOSER ${POLICY} ${OTHER})
+    endif()
+    set(${OUT_VAR} ${IS_LOOSER} PARENT_SCOPE)
+endfunction()
+
+# Sets OUT_VAR to the policy for SUBJECT in SCOPE that holds for NAMES, the groups,
+# subsystem or patterns that a place has there, or to nothing. Of several groups, that
+# is the strictest one, and of several patterns, the longest.
+function(_policies_find_policy SIDE OUT_VAR SCOPE SUBJECT NAMES)
+    set(BEST "")
+    if("${SCOPE}" STREQUAL "GLOBAL")
+        _policies_get(${SIDE} BEST "SET_GLOBAL__${SUBJECT}")
+    elseif("${SCOPE}" STREQUAL "PATHS")
+        set(PATTERNS)
+        foreach(NAME IN LISTS NAMES)
+            _policies_get(${SIDE} FOUND "SET_PATHS_${NAME}_${SUBJECT}")
+            if(FOUND)
+                list(APPEND PATTERNS "${NAME}")
+            endif()
+        endforeach()
+        _arch_find_longest(PATTERN ${PATTERNS})
+        if(NOT "${PATTERN}" STREQUAL "")
+            _policies_get(${SIDE} BEST "SET_PATHS_${PATTERN}_${SUBJECT}")
+        endif()
+    else()
+        foreach(NAME IN LISTS NAMES)
+            _policies_get(${SIDE} FOUND "SET_${SCOPE}_${NAME}_${SUBJECT}")
+            if(NOT FOUND)
+                continue()
+            endif()
+            if(NOT "${BEST}" STREQUAL "")
+                _policies_read_policy(${SIDE} NEW ${FOUND})
+                _policies_read_policy(${SIDE} OLD ${BEST})
+                _policies_is_looser(${SIDE} IS_LOOSER "${SUBJECT}" NEW OLD)
+                if(NOT IS_LOOSER AND COMMAND _${SIDE}_break_tie)
+                    _policies_is_looser(${SIDE} IS_STRICTER "${SUBJECT}" OLD NEW)
+                    if(NOT IS_STRICTER)
+                        cmake_language(CALL _${SIDE}_break_tie IS_LOOSER "${SUBJECT}" NEW OLD)
+                    endif()
+                endif()
+                if(IS_LOOSER)
+                    continue()
+                endif()
+            endif()
+            set(BEST ${FOUND})
+        endforeach()
+    endif()
+    set(${OUT_VAR} "${BEST}" PARENT_SCOPE)
+endfunction()
+
+# Sets OUT_VAR to the subsystems of the project.
+function(_policies_find_subsystems OUT_VAR)
+    set(FOUND)
+    get_property(SUBSYSTEMS GLOBAL PROPERTY _ARCH_SUBSYSTEMS)
+    foreach(SUBSYSTEM IN LISTS SUBSYSTEMS)
+        get_property(IS_OURS GLOBAL PROPERTY "_ARCH_ENFORCED_${SUBSYSTEM}")
+        if(IS_OURS)
+            list(APPEND FOUND ${SUBSYSTEM})
+        endif()
+    endforeach()
+    set(${OUT_VAR} "${FOUND}" PARENT_SCOPE)
+endfunction()
+
+# Sets OWNER_OF_<path>, DIR_OWNER_<directory>, OWNED_FILES and OWNED_DIRS in the caller to
+# whose each file of a subsystem is, for classify() in architectureRun.cmake.
+macro(_policies_read_owners)
+    set(OWNED_FILES)
+    set(OWNED_DIRS)
+    _policies_find_subsystems(_POLICIES_SUBSYSTEMS)
+    foreach(_POLICIES_SUBSYSTEM IN LISTS _POLICIES_SUBSYSTEMS)
+        foreach(_POLICIES_KIND PUBLIC_HEADERS SHARED_HEADERS SOURCES)
+            get_property(_POLICIES_FILES GLOBAL PROPERTY
+                "_ARCH_${_POLICIES_KIND}_${_POLICIES_SUBSYSTEM}")
+            foreach(_POLICIES_FILE IN LISTS _POLICIES_FILES)
+                set("OWNER_OF_${_POLICIES_FILE}" "${_POLICIES_SUBSYSTEM}|source")
+                list(APPEND OWNED_FILES "${_POLICIES_FILE}")
+                cmake_path(GET _POLICIES_FILE PARENT_PATH _POLICIES_DIR)
+                if(NOT DEFINED "DIR_OWNER_${_POLICIES_DIR}")
+                    set("DIR_OWNER_${_POLICIES_DIR}" "${_POLICIES_SUBSYSTEM}")
+                    list(APPEND OWNED_DIRS "${_POLICIES_DIR}")
+                elseif(NOT "${DIR_OWNER_${_POLICIES_DIR}}" STREQUAL "${_POLICIES_SUBSYSTEM}")
+                    set("DIR_OWNER_${_POLICIES_DIR}" "*")
+                endif()
+            endforeach()
+        endforeach()
+    endforeach()
+    set(SOURCE_DIR "${CMAKE_SOURCE_DIR}")
+    set(BUILD_DIR "${CMAKE_BINARY_DIR}")
+    set(OUTSIDE "")
+endmacro()
+
+# Sets OUT_VAR to the groups that SUBSYSTEM is in.
+function(_policies_find_groups OUT_VAR SUBSYSTEM)
+    set(FOUND)
+    get_property(GROUPS GLOBAL PROPERTY _ARCH_GROUPS)
+    if(NOT "${SUBSYSTEM}" STREQUAL "")
+        foreach(GROUP IN LISTS GROUPS)
+            get_property(NAMES GLOBAL PROPERTY "_ARCH_GROUP_${GROUP}_SUBSYSTEMS")
+            if(NAMES)
+                # The report has no _arch_expand(), and gets the names written out.
+                set(MEMBERS ${NAMES})
+                if(COMMAND _arch_expand)
+                    _arch_expand(MEMBERS ${NAMES})
+                endif()
+                if("${SUBSYSTEM}" IN_LIST MEMBERS)
+                    list(APPEND FOUND ${GROUP})
+                endif()
+            endif()
+        endforeach()
+    endif()
+    set(${OUT_VAR} "${FOUND}" PARENT_SCOPE)
+endfunction()
+
+# Sets OUT_OWNER to the subsystem that PATH is in, or to nothing, and OUT_PATTERNS to the
+# patterns of the side's policies that cover it. PATH is relative to the project, or whole.
+# Call _policies_read_owners() first.
+function(_policies_find_place SIDE OUT_OWNER OUT_PATTERNS PATH)
+    string(TOUPPER "${SIDE}" PREFIX)
+    cmake_path(ABSOLUTE_PATH PATH BASE_DIRECTORY "${CMAKE_SOURCE_DIR}" NORMALIZE)
+    classify(OWNER KIND "${PATH}")
+    if("${OWNER}" STREQUAL "*")
+        set(OWNER "")
+    endif()
+
+    cmake_path(RELATIVE_PATH PATH BASE_DIRECTORY "${CMAKE_SOURCE_DIR}" OUTPUT_VARIABLE RELATIVE)
+    set(MATCHING)
+    get_property(PATTERNS GLOBAL PROPERTY _${PREFIX}_PATTERNS)
+    list(REMOVE_DUPLICATES PATTERNS)
+    foreach(PATTERN IN LISTS PATTERNS)
+        _arch_path_covers(IS_MATCH "${PATTERN}" "${RELATIVE}")
+        if(IS_MATCH)
+            list(APPEND MATCHING "${PATTERN}")
+        endif()
+    endforeach()
+    set(${OUT_OWNER} "${OWNER}" PARENT_SCOPE)
+    set(${OUT_PATTERNS} "${MATCHING}" PARENT_SCOPE)
+endfunction()
+
+# Sets OUT_VAR to the subsystems that PATTERN can match files of, with "-" for the files
+# of none.
+function(_policies_find_reach OUT_VAR PATTERN)
+    _policies_read_owners()
+    _arch_find_reach(FOUND "${PATTERN}")
+    set(${OUT_VAR} "${FOUND}" PARENT_SCOPE)
+endfunction()
+
+# Sets <PREFIX>_<key> for each of the side's keys, and <PREFIX>_WHY and _INSTEAD, to what
+# holds for PART, a part of the rule RULE_NAME, at a place of the subsystem OWNER that
+# PATTERNS cover, and <PREFIX>_WHERE to the scope of the rule's policy that holds there,
+# such as SUBSYSTEM wire, or to nothing if no policy is for it. All after PREFIX can be
+# empty. For a scope of the side's other than GLOBAL, GROUP, SUBSYSTEM and PATHS, the
+# caller sets NAMES_<scope> to the names that the place has there.
+function(_policies_find_level_at SIDE PREFIX RULE_NAME PART OWNER PATTERNS)
+    string(TOUPPER "${SIDE}" SIDE_PREFIX)
+    _policies_find_groups(GROUPS "${OWNER}")
+
+    foreach(KEY IN LISTS _${SIDE_PREFIX}_KEYS)
+        set(HOLDS_${KEY} "")
+    endforeach()
+    set(HOLDS_LEVEL OFF)
+    set(WHY "")
+    set(INSTEAD "")
+    set(WHERE "")
+    if(NOT "${RULE_NAME}" STREQUAL "")
+        _policies_get(${SIDE} PRESET_LEVEL "PRESET_${RULE_NAME}")
+        if(PRESET_LEVEL)
+            set(HOLDS_LEVEL ${PRESET_LEVEL})
+            set(KEY "${_${SIDE_PREFIX}_PRESET_KEY}")
+            if(NOT "${KEY}" STREQUAL "")
+                _policies_get(${SIDE} HOLDS_${KEY} "PRESET_${KEY}_${RULE_NAME}")
+            endif()
+        endif()
+    endif()
+    set(SUBJECTS ${RULE_NAME} ${PART})
+    set(NAMES_GLOBAL "")
+    set(NAMES_GROUP ${GROUPS})
+    set(NAMES_SUBSYSTEM ${OWNER})
+    set(NAMES_PATHS ${PATTERNS})
+    foreach(SCOPE IN LISTS _${SIDE_PREFIX}_SCOPES)
+        foreach(SUBJECT IN LISTS SUBJECTS)
+            _policies_find_policy(${SIDE} FOUND ${SCOPE} "${SUBJECT}" "${NAMES_${SCOPE}}")
+            if("${FOUND}" STREQUAL "")
+                continue()
+            endif()
+            _policies_read_policy(${SIDE} NEW ${FOUND})
+            if(NOT "${SUBJECT}" STREQUAL "${RULE_NAME}")
+                cmake_language(CALL _${SIDE}_hold_part HOLDS NEW)
+            else()
+                foreach(KEY IN LISTS _${SIDE_PREFIX}_KEYS)
+                    set(HOLDS_${KEY} "${NEW_${KEY}}")
+                endforeach()
+                _policies_get(${SIDE} WHERE "POLICY_${FOUND}_SCOPE")
+                _policies_get(${SIDE} WHERE_NAME "POLICY_${FOUND}_NAME")
+                if(NOT "${WHERE_NAME}" STREQUAL "")
+                    string(APPEND WHERE " ${WHERE_NAME}")
+                endif()
+            endif()
+            _policies_get(${SIDE} WHY "POLICY_${FOUND}_BECAUSE")
+            _policies_get(${SIDE} INSTEAD "POLICY_${FOUND}_INSTEAD")
+        endforeach()
+    endforeach()
+    foreach(KEY IN LISTS _${SIDE_PREFIX}_KEYS)
+        set(${PREFIX}_${KEY} "${HOLDS_${KEY}}" PARENT_SCOPE)
+    endforeach()
+    set(${PREFIX}_WHY "${WHY}" PARENT_SCOPE)
+    set(${PREFIX}_INSTEAD "${INSTEAD}" PARENT_SCOPE)
+    set(${PREFIX}_WHERE "${WHERE}" PARENT_SCOPE)
+endfunction()
+
+# ---- Once the project has been read ------------------------------------------
+
+# Stops if the policy with NUMBER is looser than what holds without it for PART, of the
+# rule RULE_NAME, at a place of SUBSYSTEM, or "-" for none, and has no BECAUSE, or a wider
+# one is FINAL. PART can be empty, for the rule itself, and so can RULE_NAME, for a part
+# of none. NAMES_<scope> are as for _policies_find_level_at().
+function(_policies_check_looser SIDE NUMBER SUBSYSTEM RULE_NAME PART)
+    string(TOUPPER "${SIDE}" SIDE_PREFIX)
+    foreach(KEY SCOPE NAME SUBJECT CALL BECAUSE)
+        _policies_get(${SIDE} ${KEY} "POLICY_${NUMBER}_${KEY}")
+    endforeach()
+    _policies_read_policy(${SIDE} NEW ${NUMBER})
+    if("${SUBSYSTEM}" STREQUAL "-")
+        set(SUBSYSTEM "")
+    endif()
+    _policies_find_groups(GROUPS "${SUBSYSTEM}")
+    set(SUBJECTS ${RULE_NAME} ${PART})
+
+    # What holds without it: the preset, and then whatever is wider, from the widest to
+    # the narrowest, as _policies_find_level_at() reads it. Any of them can be FINAL.
+    foreach(KEY IN LISTS _${SIDE_PREFIX}_KEYS)
+        set(WIDE_${KEY} "")
+    endforeach()
+    set(WIDE_LEVEL OFF)
+    if(NOT "${RULE_NAME}" STREQUAL "")
+        _policies_get(${SIDE} PRESET_LEVEL "PRESET_${RULE_NAME}")
+        if(PRESET_LEVEL)
+            set(WIDE_LEVEL ${PRESET_LEVEL})
+            set(KEY "${_${SIDE_PREFIX}_PRESET_KEY}")
+            if(NOT "${KEY}" STREQUAL "")
+                _policies_get(${SIDE} WIDE_${KEY} "PRESET_${KEY}_${RULE_NAME}")
+            endif()
+            _policies_get(${SIDE} PRESET PRESET)
+            set(OTHER_CALL "${SIDE}_preset(${PRESET})")
+        endif()
+    endif()
+    set(FINAL_CALL "")
+    foreach(OTHER IN LISTS _${SIDE_PREFIX}_SCOPES)
+        foreach(WHAT IN LISTS SUBJECTS)
+            # In its own scope, only what it wins over is wider, which for a part is
+            # its rule.
+            set(IS_ITS_RULE FALSE)
+            if(NOT "${SUBJECT}" STREQUAL "${RULE_NAME}" AND "${WHAT}" STREQUAL "${RULE_NAME}")
+                set(IS_ITS_RULE TRUE)
+            endif()
+            if("${OTHER}" STREQUAL "${SCOPE}" AND NOT "${SCOPE}" STREQUAL "PATHS"
+               AND NOT IS_ITS_RULE)
+                continue()
+            endif()
+            if("${OTHER}" STREQUAL "GLOBAL")
+                set(NAMES "")
+            elseif("${OTHER}" STREQUAL "GROUP")
+                set(NAMES ${GROUPS})
+            elseif("${OTHER}" STREQUAL "SUBSYSTEM")
+                set(NAMES ${SUBSYSTEM})
+            elseif("${OTHER}" STREQUAL "PATHS")
+                # Those that match all that this one does.
+                set(NAMES)
+                get_property(PATTERNS GLOBAL PROPERTY _${SIDE_PREFIX}_PATTERNS)
+                list(REMOVE_DUPLICATES PATTERNS)
+                string(REGEX REPLACE "[*]$" "" START "${NAME}")
+                foreach(PATTERN IN LISTS PATTERNS)
+                    _arch_path_covers(IS_WIDER "${PATTERN}" "${START}")
+                    if(IS_WIDER AND "${PATTERN}" MATCHES "[*]$" AND NOT "${PATTERN}" STREQUAL "${NAME}")
+                        list(APPEND NAMES "${PATTERN}")
+                    endif()
+                endforeach()
+                if(IS_ITS_RULE)
+                    list(APPEND NAMES "${NAME}")
+                endif()
+            else()
+                set(NAMES ${NAMES_${OTHER}})
+            endif()
+            if("${OTHER}" STREQUAL "GLOBAL")
+                _policies_get(${SIDE} CANDIDATES "SET_GLOBAL__${WHAT}")
+            else()
+                set(CANDIDATES)
+                foreach(OTHER_NAME IN LISTS NAMES)
+                    _policies_get(${SIDE} FOUND "SET_${OTHER}_${OTHER_NAME}_${WHAT}")
+                    list(APPEND CANDIDATES ${FOUND})
+                endforeach()
+            endif()
+            foreach(FOUND IN LISTS CANDIDATES)
+                _policies_get(${SIDE} IS_FINAL "POLICY_${FOUND}_FINAL")
+                if(IS_FINAL)
+                    _policies_get(${SIDE} FINAL_CALL "POLICY_${FOUND}_CALL")
+                endif()
+            endforeach()
+            _policies_find_policy(${SIDE} FOUND ${OTHER} "${WHAT}" "${NAMES}")
+            if("${FOUND}" STREQUAL "")
+                continue()
+            endif()
+            _policies_read_policy(${SIDE} THERE ${FOUND})
+            _policies_get(${SIDE} OTHER_CALL "POLICY_${FOUND}_CALL")
+            if(NOT "${WHAT}" STREQUAL "${RULE_NAME}")
+                cmake_language(CALL _${SIDE}_hold_part WIDE THERE)
+            else()
+                foreach(KEY IN LISTS _${SIDE_PREFIX}_KEYS)
+                    set(WIDE_${KEY} "${THERE_${KEY}}")
+                endforeach()
+            endif()
+        endforeach()
+        if("${OTHER}" STREQUAL "${SCOPE}")
+            break()
+        endif()
+    endforeach()
+
+    if(NOT "${SUBJECT}" STREQUAL "${RULE_NAME}")
+        cmake_language(CALL _${SIDE}_fill_part NEW WIDE)
+    endif()
+    _policies_is_looser(${SIDE} IS_LOOSER "${RULE_NAME}" NEW WIDE)
+    set(HOW "")
+    if(NOT IS_LOOSER AND NOT "${WIDE_LEVEL}" STREQUAL "OFF" AND COMMAND _${SIDE}_find_delay)
+        set(WHAT "${RULE_NAME}")
+        if(NOT "${PART}" STREQUAL "")
+            set(WHAT "${PART}")
+        endif()
+        cmake_language(CALL _${SIDE}_find_delay IS_LOOSER HOW "${WHAT}" NEW WIDE)
+    endif()
+    if(NOT IS_LOOSER)
+        return()
+    endif()
+    if(NOT "${FINAL_CALL}" STREQUAL "")
+        set(THERE "there")
+        if(NOT "${SUBSYSTEM}" STREQUAL "")
+            set(THERE "to ${SUBSYSTEM}")
+        endif()
+        message(FATAL_ERROR "${CALL} is looser than what applies ${THERE}${HOW}, which is FINAL with ${FINAL_CALL}")
+    elseif("${BECAUSE}" STREQUAL "")
+        message(FATAL_ERROR "${CALL} is looser than ${OTHER_CALL}${HOW}, so it needs BECAUSE")
+    endif()
+endfunction()
+
+# Checks the policies against the project: that the groups and subsystems that they name
+# are there, and that those that are looser say why.
+function(_policies_check_all SIDE)
+    _policies_find_subsystems(SUBSYSTEMS)
+    get_property(GROUPS GLOBAL PROPERTY _ARCH_GROUPS)
+    _policies_get(${SIDE} COUNT COUNT)
+    if(NOT COUNT)
+        return()
+    endif()
+    foreach(NUMBER RANGE 1 ${COUNT})
+        foreach(KEY SCOPE NAME CALL)
+            _policies_get(${SIDE} ${KEY} "POLICY_${NUMBER}_${KEY}")
+        endforeach()
+        if("${SCOPE}" STREQUAL "GROUP")
+            if(NOT "${NAME}" IN_LIST GROUPS)
+                message(FATAL_ERROR "${CALL}: there is no group called ${NAME}. arch_group() makes one.")
+            endif()
+            get_property(MEMBERS GLOBAL PROPERTY "_ARCH_GROUP_${NAME}_SUBSYSTEMS")
+            if(NOT MEMBERS)
+                message(FATAL_ERROR "${CALL}: arch_group(${NAME}) has no subsystems, so the policy would cover nothing")
+            endif()
+        elseif("${SCOPE}" STREQUAL "SUBSYSTEM" AND NOT "${NAME}" IN_LIST SUBSYSTEMS)
+            message(FATAL_ERROR "${CALL}: there is no subsystem called ${NAME}. add_subsystem() makes one.")
+        endif()
+    endforeach()
+
+    foreach(NUMBER RANGE 1 ${COUNT})
+        foreach(KEY SCOPE NAME SUBJECT)
+            _policies_get(${SIDE} ${KEY} "POLICY_${NUMBER}_${KEY}")
+        endforeach()
+        # Each subsystem that it can hold in may have something else without it.
+        set(REACH -)
+        if("${SCOPE}" STREQUAL "SUBSYSTEM")
+            set(REACH ${NAME})
+        elseif("${SCOPE}" STREQUAL "PATHS")
+            _policies_find_reach(REACH "${NAME}")
+        endif()
+        set(SUBJECTS "${SUBJECT}|-")
+        if(COMMAND _${SIDE}_find_subjects)
+            cmake_language(CALL _${SIDE}_find_subjects SUBJECTS ${NUMBER})
+        endif()
+        foreach(SUBSYSTEM IN LISTS REACH)
+            foreach(ENTRY IN LISTS SUBJECTS)
+                string(REGEX MATCH "^([^|]+)[|](.+)$" IGNORED "${ENTRY}")
+                set(RULE_NAME "${CMAKE_MATCH_1}")
+                set(PART "${CMAKE_MATCH_2}")
+                string(REGEX REPLACE "^-$" "" RULE_NAME "${RULE_NAME}")
+                string(REGEX REPLACE "^-$" "" PART "${PART}")
+                _policies_check_looser(${SIDE} ${NUMBER} "${SUBSYSTEM}" "${RULE_NAME}" "${PART}")
+            endforeach()
+        endforeach()
+    endforeach()
+endfunction()
