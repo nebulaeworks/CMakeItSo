@@ -28,6 +28,9 @@ type Name struct {
 	Line int
 	// IsTypeParameter says that a template parameter stands for a type, not a value.
 	IsTypeParameter bool
+	// IsNoCounter says of a local that it is known not to be declared in the first part of
+	// a for statement. ctags can't tell, so it is false for what it lists.
+	IsNoCounter bool
 }
 
 type line struct {

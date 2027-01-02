@@ -414,7 +414,8 @@ function(add_static_analysis)
                 endforeach()
             endif()
         endforeach()
-        # The names of a file are all in it, so nothing that it includes matters.
+        # The names of a file are all in it. What only a compiler can tell about them is
+        # found by way of the sources, which cover the headers that they include.
         if(STYLE_CHECKS_NAMES)
             foreach(FILE IN LISTS HEADERS C_SOURCES CXX_SOURCES)
                 set(LANGUAGE CXX)
@@ -423,12 +424,19 @@ function(add_static_analysis)
                 elseif(FILE MATCHES "[.]h$")
                     set(LANGUAGE H)
                 endif()
-                # STYLE_WORDS isn't quoted below, as it is empty where no rule needs words.
-                _add_file_check(STYLE_RESULTS names "${STYLE_CTAGS}" "${FILE}"
+                set(QUERY)
+                set(COMPILED)
+                if(STYLE_QUERY AND NOT FILE IN_LIST HEADERS)
+                    set(QUERY "${STYLE_QUERY}")
+                    set(COMPILED COMPILED)
+                endif()
+                # STYLE_WORDS and QUERY aren't quoted below, as they can be empty.
+                _add_file_check(STYLE_RESULTS names "${STYLE_CTAGS}" "${FILE}" ${COMPILED}
                     ARGS "-DCHECKER=${STYLE_CHECKER}" "-DWORDS=${STYLE_WORDS}"
                          "-DNAME_SETTINGS=${STYLE_NAME_SETTINGS_${LANGUAGE}}"
-                         -DLANGUAGE=${LANGUAGE}
-                    DEPENDS "${STYLE_CHECKER}" ${STYLE_WORDS} "${STYLE_NAME_SETTINGS_${LANGUAGE}}")
+                         -DLANGUAGE=${LANGUAGE} "-DQUERY=${QUERY}"
+                    DEPENDS "${STYLE_CHECKER}" ${STYLE_WORDS} "${STYLE_NAME_SETTINGS_${LANGUAGE}}"
+                            ${QUERY})
             endforeach()
         endif()
         # Without policies, clang-tidy says what there is to say about C++.

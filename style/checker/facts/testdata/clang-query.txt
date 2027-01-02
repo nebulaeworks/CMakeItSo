@@ -1,0 +1,486 @@
+
+Match #1:
+
+/project/sample.h:4:5: note: "local" binds here
+    4 |     int j = count;
+      |     ^~~~~~~~~~~~~
+Binding for "local":
+VarDecl 0x55d6fd3841b8 </project/sample.h:4:5, col:13> col:9 used j 'int' cinit
+`-ImplicitCastExpr 0x55d6fd384240 <col:13> 'int' <LValueToRValue>
+  `-DeclRefExpr 0x55d6fd384220 <col:13> 'int' lvalue ParmVar 0x55d6fd383fe0 'count' 'int'
+
+
+Match #2:
+
+/project/sample.cpp:23:10: note: "local" binds here
+   23 |     for (int i = 0; i < 2; ++i) {}
+      |          ^~~~~~~~~
+Binding for "local":
+VarDecl 0x55d6fd388fa8 </project/sample.cpp:23:10, col:18> col:14 referenced i 'int' cinit
+`-IntegerLiteral 0x55d6fd389010 <col:18> 'int' 0
+
+
+Match #3:
+
+/project/sample.cpp:23:10: note: "local" binds here
+   23 |     for (int i = 0; i < 2; ++i) {}
+      |          ^~~~~~~~~
+Binding for "local":
+VarDecl 0x55d6fd393f40 </project/sample.cpp:23:10, col:18> col:14 used i 'int' cinit
+`-IntegerLiteral 0x55d6fd389010 <col:18> 'int' 0
+
+
+Match #4:
+
+/project/sample.cpp:23:10: note: "local" binds here
+   23 |     for (int i = 0; i < 2; ++i) {}
+      |          ^~~~~~~~~
+Binding for "local":
+VarDecl 0x55d6fd3942d0 </project/sample.cpp:23:10, col:18> col:14 used i 'int' cinit
+`-IntegerLiteral 0x55d6fd389010 <col:18> 'int' 0
+
+
+Match #5:
+
+/project/sample.cpp:30:5: note: "local" binds here
+   30 |     DECLARE_I;
+      |     ^~~~~~~~~
+/project/sample.cpp:27:19: note: expanded from macro 'DECLARE_I'
+   27 | #define DECLARE_I int i = 0
+      |                   ^~~~~~~~~
+Binding for "local":
+VarDecl 0x55d6fd3892d8 </project/sample.cpp:27:19, col:27> col:23 i 'int' cinit
+`-IntegerLiteral 0x55d6fd389340 <col:27> 'int' 0
+
+
+Match #6:
+
+/project/sample.cpp:33:10: note: "local" binds here
+   33 |     for (int k : {1, 2}) {}
+      |          ^~~~~~~
+Binding for "local":
+VarDecl 0x55d6fd38d9d8 </project/sample.cpp:33:10, col:16> col:14 k 'int' cinit
+`-ImplicitCastExpr 0x55d6fd391060 <col:16> 'int' <LValueToRValue>
+  `-UnaryOperator 0x55d6fd391048 <col:16> 'const int' lvalue prefix '*' cannot overflow
+    `-ImplicitCastExpr 0x55d6fd391030 <col:16> 'const_iterator':'const int *' <LValueToRValue>
+      `-DeclRefExpr 0x55d6fd391010 <col:16> 'const_iterator':'const int *' lvalue Var 0x55d6fd38f558 '__begin1' 'const_iterator':'const int *'
+
+
+Match #7:
+
+/project/sample.cpp:35:10: note: "local" binds here
+   35 |     for (int i = 0, j = 0; i < 2; ++i) {}
+      |          ^~~~~~~~~
+Binding for "local":
+VarDecl 0x55d6fd391ad8 </project/sample.cpp:35:10, col:18> col:14 used i 'int' cinit
+`-IntegerLiteral 0x55d6fd391b40 <col:18> 'int' 0
+
+
+Match #8:
+
+/project/sample.cpp:35:10: note: "local" binds here
+   35 |     for (int i = 0, j = 0; i < 2; ++i) {}
+      |          ^~~~~~~~~~~~~~~~
+Binding for "local":
+VarDecl 0x55d6fd393218 </project/sample.cpp:35:10, col:25> col:21 j 'int' cinit
+`-IntegerLiteral 0x55d6fd393280 <col:25> 'int' 0
+
+
+Match #9:
+
+/project/sample.cpp:36:5: note: "local" binds here
+   36 |     int
+      |     ^~~
+   37 |         k = left;
+      |         ~~~~~~~~
+Binding for "local":
+VarDecl 0x55d6fd393400 </project/sample.cpp:36:5, line:37:13> col:9 k 'int' cinit
+`-ImplicitCastExpr 0x55d6fd393488 <col:13> 'int' <LValueToRValue>
+  `-DeclRefExpr 0x55d6fd393468 <col:13> 'int' lvalue Binding 0x55d6fd38d3d0 'left' 'int'
+
+9 matches.
+
+Match #1:
+
+/project/sample.cpp:23:10: note: "counter" binds here
+   23 |     for (int i = 0; i < 2; ++i) {}
+      |          ^~~~~~~~~
+Binding for "counter":
+VarDecl 0x55d6fd388fa8 </project/sample.cpp:23:10, col:18> col:14 referenced i 'int' cinit
+`-IntegerLiteral 0x55d6fd389010 <col:18> 'int' 0
+
+
+Match #2:
+
+/project/sample.cpp:23:10: note: "counter" binds here
+   23 |     for (int i = 0; i < 2; ++i) {}
+      |          ^~~~~~~~~
+Binding for "counter":
+VarDecl 0x55d6fd393f40 </project/sample.cpp:23:10, col:18> col:14 used i 'int' cinit
+`-IntegerLiteral 0x55d6fd389010 <col:18> 'int' 0
+
+
+Match #3:
+
+/project/sample.cpp:23:10: note: "counter" binds here
+   23 |     for (int i = 0; i < 2; ++i) {}
+      |          ^~~~~~~~~
+Binding for "counter":
+VarDecl 0x55d6fd3942d0 </project/sample.cpp:23:10, col:18> col:14 used i 'int' cinit
+`-IntegerLiteral 0x55d6fd389010 <col:18> 'int' 0
+
+
+Match #4:
+
+/project/sample.cpp:35:10: note: "counter" binds here
+   35 |     for (int i = 0, j = 0; i < 2; ++i) {}
+      |          ^~~~~~~~~
+Binding for "counter":
+VarDecl 0x55d6fd391ad8 </project/sample.cpp:35:10, col:18> col:14 used i 'int' cinit
+`-IntegerLiteral 0x55d6fd391b40 <col:18> 'int' 0
+
+
+Match #5:
+
+/project/sample.cpp:35:10: note: "counter" binds here
+   35 |     for (int i = 0, j = 0; i < 2; ++i) {}
+      |          ^~~~~~~~~~~~~~~~
+Binding for "counter":
+VarDecl 0x55d6fd393218 </project/sample.cpp:35:10, col:25> col:21 j 'int' cinit
+`-IntegerLiteral 0x55d6fd393280 <col:25> 'int' 0
+
+5 matches.
+
+Match #1:
+
+/project/sample.cpp:22:5: note: "auto" binds here
+   22 |     auto copy = value;
+      |     ^~~~~~~~~~~~~~~~~
+Binding for "auto":
+VarDecl 0x55d6fd388eb0 </project/sample.cpp:22:5, col:17> col:10 referenced copy 'auto' nrvo cinit
+`-DeclRefExpr 0x55d6fd388f18 <col:17> 'value_T' lvalue ParmVar 0x55d6fd388338 'value' 'value_T'
+
+
+Match #2:
+
+/project/sample.cpp:22:5: note: "auto" binds here
+   22 |     auto copy = value;
+      |     ^~~~~~~~~~~~~~~~~
+Binding for "auto":
+VarDecl 0x55d6fd393d80 </project/sample.cpp:22:5, col:17> col:10 used copy 'int' cinit
+`-ImplicitCastExpr 0x55d6fd393ef0 <col:17> 'int' <LValueToRValue>
+  `-DeclRefExpr 0x55d6fd393de8 <col:17> 'int' lvalue ParmVar 0x55d6fd389528 'value' 'int'
+
+
+Match #3:
+
+/project/sample.cpp:22:5: note: "auto" binds here
+   22 |     auto copy = value;
+      |     ^~~~~~~~~~~~~~~~~
+Binding for "auto":
+VarDecl 0x55d6fd394118 </project/sample.cpp:22:5, col:17> col:10 used copy 'long' cinit
+`-ImplicitCastExpr 0x55d6fd394280 <col:17> 'long' <LValueToRValue>
+  `-DeclRefExpr 0x55d6fd394180 <col:17> 'long' lvalue ParmVar 0x55d6fd3898f8 'value' 'long'
+
+
+Match #4:
+
+/project/sample.cpp:31:5: note: "auto" binds here
+   31 |     auto number = twice(1) + twice(2L);
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Binding for "auto":
+VarDecl 0x55d6fd3893b0 </project/sample.cpp:31:5, col:38> col:10 used number 'long' cinit
+`-BinaryOperator 0x55d6fd389c10 <col:19, col:38> 'long' '+'
+  |-ImplicitCastExpr 0x55d6fd389bf8 <col:19, col:26> 'long' <IntegralCast>
+  | `-CallExpr 0x55d6fd3897b8 <col:19, col:26> 'int'
+  |   |-ImplicitCastExpr 0x55d6fd3897a0 <col:19> 'int (*)(int)' <FunctionToPointerDecay>
+  |   | `-DeclRefExpr 0x55d6fd3896f8 <col:19> 'int (int)' lvalue Function 0x55d6fd3895f8 'twice' 'int (int)' (FunctionTemplate 0x55d6fd388d78 'twice')
+  |   `-IntegerLiteral 0x55d6fd389460 <col:25> 'int' 1
+  `-CallExpr 0x55d6fd389bc8 <col:30, col:38> 'long'
+    |-ImplicitCastExpr 0x55d6fd389bb0 <col:30> 'long (*)(long)' <FunctionToPointerDecay>
+    | `-DeclRefExpr 0x55d6fd389b08 <col:30> 'long (long)' lvalue Function 0x55d6fd389a08 'twice' 'long (long)' (FunctionTemplate 0x55d6fd388d78 'twice')
+    `-IntegerLiteral 0x55d6fd389830 <col:36> 'long' 2
+
+
+Match #5:
+
+/project/sample.cpp:32:5: note: "auto" binds here
+   32 |     auto [left, right] = Pair{1, 2};
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Binding for "auto":
+DecompositionDecl 0x55d6fd38d470 </project/sample.cpp:32:5, col:35> col:10 used 'Pair' cinit
+|-CXXFunctionalCastExpr 0x55d6fd38d730 <col:26, col:35> 'Pair' functional cast to Pair <NoOp>
+| `-InitListExpr 0x55d6fd38d5d0 <col:30, col:35> 'Pair' explicit
+|   |-IntegerLiteral 0x55d6fd38d540 <col:31> 'int' 1
+|   `-IntegerLiteral 0x55d6fd38d560 <col:34> 'int' 2
+|-BindingDecl 0x55d6fd38d3d0 <col:11> col:11 referenced left 'int'
+| `-MemberExpr 0x55d6fd38d890 <col:11> 'int' lvalue .first 0x55d6fd385fa0
+|   `-DeclRefExpr 0x55d6fd38d870 <col:11> 'Pair' lvalue Decomposition 0x55d6fd38d470 first_binding 'left' 'Pair'
+`-BindingDecl 0x55d6fd38d420 <col:17> col:17 right 'int'
+  `-MemberExpr 0x55d6fd38d8e0 <col:17> 'int' lvalue .second 0x55d6fd386010
+    `-DeclRefExpr 0x55d6fd38d8c0 <col:17> 'Pair' lvalue Decomposition 0x55d6fd38d470 first_binding 'left' 'Pair'
+
+
+Match #6:
+
+/project/sample.cpp:34:5: note: "auto" binds here
+   34 |     auto call = [total = number] { return total; };
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Binding for "auto":
+VarDecl 0x55d6fd391118 </project/sample.cpp:34:5, col:50> col:10 call '(lambda at /project/sample.cpp:34:17)' cinit
+`-LambdaExpr 0x55d6fd391878 <col:17, col:50> '(lambda at /project/sample.cpp:34:17)'
+  |-CXXRecordDecl 0x55d6fd3912c0 <col:17> col:17 implicit class definition
+  | |-DefinitionData lambda pass_in_registers standard_layout trivially_copyable literal can_const_default_init
+  | | |-DefaultConstructor defaulted_is_constexpr
+  | | |-CopyConstructor simple trivial has_const_param needs_implicit implicit_has_const_param
+  | | |-MoveConstructor exists simple trivial needs_implicit
+  | | |-CopyAssignment trivial has_const_param needs_implicit implicit_has_const_param
+  | | |-MoveAssignment
+  | | `-Destructor simple irrelevant trivial constexpr
+  | |-CXXMethodDecl 0x55d6fd391400 <col:32, col:50> col:17 constexpr operator() 'auto () const -> long' inline internal-linkage
+  | | `-CompoundStmt 0x55d6fd3917b8 <col:34, col:50>
+  | |   `-ReturnStmt 0x55d6fd3917a8 <col:36, col:43>
+  | |     `-ImplicitCastExpr 0x55d6fd391790 <col:43> 'long' <LValueToRValue>
+  | |       `-DeclRefExpr 0x55d6fd391600 <col:43> 'const long' lvalue Var 0x55d6fd3914d8 'total' 'long' refers_to_enclosing_variable_or_capture
+  | |-FieldDecl 0x55d6fd3917d8 <col:18> col:18 implicit 'long'
+  | `-CXXDestructorDecl 0x55d6fd3918b0 <col:17> col:17 implicit referenced constexpr ~(lambda at /project/sample.cpp:34:17) 'void () noexcept' inline default trivial internal-linkage
+  |-ImplicitCastExpr 0x55d6fd3912a0 <col:26> 'long' <LValueToRValue>
+  | `-DeclRefExpr 0x55d6fd391180 <col:26> 'long' lvalue Var 0x55d6fd3893b0 'number' 'long'
+  `-CompoundStmt 0x55d6fd3917b8 <col:34, col:50>
+    `-ReturnStmt 0x55d6fd3917a8 <col:36, col:43>
+      `-ImplicitCastExpr 0x55d6fd391790 <col:43> 'long' <LValueToRValue>
+        `-DeclRefExpr 0x55d6fd391600 <col:43> 'const long' lvalue Var 0x55d6fd3914d8 'total' 'long' refers_to_enclosing_variable_or_capture
+
+
+Match #7:
+
+/project/sample.cpp:34:18: note: "auto" binds here
+   34 |     auto call = [total = number] { return total; };
+      |                  ^~~~~~~~~~~~~~
+Binding for "auto":
+VarDecl 0x55d6fd3914d8 </project/sample.cpp:34:18, col:26> col:18 used total 'long' auto cinit
+`-ImplicitCastExpr 0x55d6fd3912a0 <col:26> 'long' <LValueToRValue>
+  `-DeclRefExpr 0x55d6fd391180 <col:26> 'long' lvalue Var 0x55d6fd3893b0 'number' 'long'
+
+
+Match #8:
+
+/project/sample.cpp:43:5: note: "auto" binds here
+   43 |     auto amount = Count{};
+      |     ^~~~~~~~~~~~~~~~~~~~~
+Binding for "auto":
+VarDecl 0x55d6fd3936a0 </project/sample.cpp:43:5, col:25> col:10 used amount 'Count':'int' cinit
+`-CXXFunctionalCastExpr 0x55d6fd3937e0 <col:19, col:25> 'Count':'int' functional cast to Count <NoOp>
+  `-InitListExpr 0x55d6fd3937a0 <col:24, col:25> 'Count':'int' explicit
+
+
+Match #9:
+
+/project/sample.cpp:44:5: note: "auto" binds here
+   44 |     auto [i, last] = Pair{amount, 2};
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Binding for "auto":
+DecompositionDecl 0x55d6fd3939e0 </project/sample.cpp:44:5, col:36> col:10 used 'Pair' cinit
+|-CXXFunctionalCastExpr 0x55d6fd393b88 <col:22, col:36> 'Pair' functional cast to Pair <NoOp>
+| `-InitListExpr 0x55d6fd393b20 <col:26, col:36> 'Pair' explicit
+|   |-ImplicitCastExpr 0x55d6fd393b70 <col:27> 'Count':'int' <LValueToRValue>
+|   | `-DeclRefExpr 0x55d6fd393a90 <col:27> 'Count':'int' lvalue Var 0x55d6fd3936a0 'amount' 'Count':'int'
+|   `-IntegerLiteral 0x55d6fd393ab0 <col:35> 'int' 2
+|-BindingDecl 0x55d6fd393940 <col:11> col:11 i 'int'
+| `-MemberExpr 0x55d6fd393cc0 <col:11> 'int' lvalue .first 0x55d6fd385fa0
+|   `-DeclRefExpr 0x55d6fd393ca0 <col:11> 'Pair' lvalue Decomposition 0x55d6fd3939e0 first_binding 'i' 'Pair'
+`-BindingDecl 0x55d6fd393990 <col:14> col:14 last 'int'
+  `-MemberExpr 0x55d6fd393d10 <col:14> 'int' lvalue .second 0x55d6fd386010
+    `-DeclRefExpr 0x55d6fd393cf0 <col:14> 'Pair' lvalue Decomposition 0x55d6fd3939e0 first_binding 'i' 'Pair'
+
+9 matches.
+
+Match #1:
+
+/project/sample.cpp:32:11: note: "binding" binds here
+   32 |     auto [left, right] = Pair{1, 2};
+      |           ^~~~
+Binding for "binding":
+BindingDecl 0x55d6fd38d3d0 </project/sample.cpp:32:11> col:11 referenced left 'int'
+`-MemberExpr 0x55d6fd38d890 <col:11> 'int' lvalue .first 0x55d6fd385fa0
+  `-DeclRefExpr 0x55d6fd38d870 <col:11> 'Pair' lvalue Decomposition 0x55d6fd38d470 first_binding 'left' 'Pair'
+
+
+Match #2:
+
+/project/sample.cpp:32:17: note: "binding" binds here
+   32 |     auto [left, right] = Pair{1, 2};
+      |                 ^~~~~
+Binding for "binding":
+BindingDecl 0x55d6fd38d420 </project/sample.cpp:32:17> col:17 right 'int'
+`-MemberExpr 0x55d6fd38d8e0 <col:17> 'int' lvalue .second 0x55d6fd386010
+  `-DeclRefExpr 0x55d6fd38d8c0 <col:17> 'Pair' lvalue Decomposition 0x55d6fd38d470 first_binding 'left' 'Pair'
+
+
+Match #3:
+
+/project/sample.cpp:44:11: note: "binding" binds here
+   44 |     auto [i, last] = Pair{amount, 2};
+      |           ^
+Binding for "binding":
+BindingDecl 0x55d6fd393940 </project/sample.cpp:44:11> col:11 i 'int'
+`-MemberExpr 0x55d6fd393cc0 <col:11> 'int' lvalue .first 0x55d6fd385fa0
+  `-DeclRefExpr 0x55d6fd393ca0 <col:11> 'Pair' lvalue Decomposition 0x55d6fd3939e0 first_binding 'i' 'Pair'
+
+
+Match #4:
+
+/project/sample.cpp:44:14: note: "binding" binds here
+   44 |     auto [i, last] = Pair{amount, 2};
+      |              ^~~~
+Binding for "binding":
+BindingDecl 0x55d6fd393990 </project/sample.cpp:44:14> col:14 last 'int'
+`-MemberExpr 0x55d6fd393d10 <col:14> 'int' lvalue .second 0x55d6fd386010
+  `-DeclRefExpr 0x55d6fd393cf0 <col:14> 'Pair' lvalue Decomposition 0x55d6fd3939e0 first_binding 'i' 'Pair'
+
+4 matches.
+
+Match #1:
+
+/project/sample.cpp:33:10: note: "element" binds here
+   33 |     for (int k : {1, 2}) {}
+      |          ^~~~~~~
+Binding for "element":
+VarDecl 0x55d6fd38d9d8 </project/sample.cpp:33:10, col:16> col:14 k 'int' cinit
+`-ImplicitCastExpr 0x55d6fd391060 <col:16> 'int' <LValueToRValue>
+  `-UnaryOperator 0x55d6fd391048 <col:16> 'const int' lvalue prefix '*' cannot overflow
+    `-ImplicitCastExpr 0x55d6fd391030 <col:16> 'const_iterator':'const int *' <LValueToRValue>
+      `-DeclRefExpr 0x55d6fd391010 <col:16> 'const_iterator':'const int *' lvalue Var 0x55d6fd38f558 '__begin1' 'const_iterator':'const int *'
+
+1 match.
+
+Match #1:
+
+/project/sample.cpp:34:18: note: "capture" binds here
+   34 |     auto call = [total = number] { return total; };
+      |                  ^~~~~~~~~~~~~~
+Binding for "capture":
+VarDecl 0x55d6fd3914d8 </project/sample.cpp:34:18, col:26> col:18 used total 'long' auto cinit
+`-ImplicitCastExpr 0x55d6fd3912a0 <col:26> 'long' <LValueToRValue>
+  `-DeclRefExpr 0x55d6fd391180 <col:26> 'long' lvalue Var 0x55d6fd3893b0 'number' 'long'
+
+1 match.
+
+Match #1:
+
+/project/sample.cpp:7:1: note: "concept" binds here
+    7 | template <typename T>
+      | ^~~~~~~~~~~~~~~~~~~~~
+    8 | concept Small = sizeof(T) < 4;
+      | ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Binding for "concept":
+ConceptDecl 0x55d6fd3843a8 </project/sample.cpp:7:1, line:8:29> col:9 Small external-linkage
+|-TemplateTypeParmDecl 0x55d6fd3842f8 <line:7:11, col:20> col:20 referenced typename depth 0 index 0 T
+`-BinaryOperator 0x55d6fd384468 <line:8:17, col:29> 'bool' '<'
+  |-UnaryExprOrTypeTraitExpr 0x55d6fd384410 <col:17, col:25> '__size_t':'unsigned long' sizeof 'T'
+  `-ImplicitCastExpr 0x55d6fd384450 <col:29> '__size_t':'unsigned long' <IntegralCast>
+    `-IntegerLiteral 0x55d6fd384430 <col:29> 'int' 4
+
+1 match.
+
+Match #1:
+
+/project/sample.cpp:7:11: note: "type-parameter" binds here
+    7 | template <typename T>
+      |           ^~~~~~~~~~
+Binding for "type-parameter":
+TemplateTypeParmDecl 0x55d6fd3842f8 </project/sample.cpp:7:11, col:20> col:20 referenced typename depth 0 index 0 T
+
+
+Match #2:
+
+/project/sample.cpp:10:21: note: "type-parameter" binds here
+   10 | template <template <class> class Holder_T, unsigned long N, Small small_T>
+      |                     ^~~~~
+Binding for "type-parameter":
+TemplateTypeParmDecl 0x55d6fd384490 </project/sample.cpp:10:21> col:26 class depth 1 index 0
+
+
+Match #3:
+
+/project/sample.cpp:10:61: note: "type-parameter" binds here
+   10 | template <template <class> class Holder_T, unsigned long N, Small small_T>
+      |                                                             ^~~~~~~~~~~~~
+Binding for "type-parameter":
+TemplateTypeParmDecl 0x55d6fd385908 </project/sample.cpp:10:61, col:67> col:67 Concept 0x55d6fd3843a8 'Small' depth 0 index 2 small_T
+`-ConceptSpecializationExpr 0x55d6fd385aa0 <col:61> 'bool' Concept 0x55d6fd3843a8 'Small'
+  |-ImplicitConceptSpecializationDecl 0x55d6fd3859e8 <line:8:9> col:9
+  | `-TemplateArgument type 'small_T':'type-parameter-0-2'
+  |   `-TemplateTypeParmType 0x55d6fd3859a0 'small_T' dependent depth 0 index 2
+  |     `-TemplateTypeParm 0x55d6fd385908 'small_T'
+  `-TemplateArgument <line:10:67> type 'small_T':'type-parameter-0-2'
+    `-TemplateTypeParmType 0x55d6fd3859a0 'small_T' dependent depth 0 index 2
+      `-TemplateTypeParm 0x55d6fd385908 'small_T'
+
+
+Match #4:
+
+/project/sample.cpp:20:11: note: "type-parameter" binds here
+   20 | template <class value_T>
+      |           ^~~~~~~~~~~~~
+Binding for "type-parameter":
+TemplateTypeParmDecl 0x55d6fd388278 </project/sample.cpp:20:11, col:17> col:17 referenced class depth 0 index 0 value_T
+
+4 matches.
+
+Match #1:
+
+/project/sample.cpp:10:11: note: "type-parameter" binds here
+   10 | template <template <class> class Holder_T, unsigned long N, Small small_T>
+      |           ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Binding for "type-parameter":
+TemplateTemplateParmDecl 0x55d6fd384568 </project/sample.cpp:10:11, col:34> col:34 depth 0 index 0 Holder_T
+`-TemplateTypeParmDecl 0x55d6fd384490 <col:21> col:26 class depth 1 index 0
+
+1 match.
+
+Match #1:
+
+/project/sample.cpp:10:44: note: "value-parameter" binds here
+   10 | template <template <class> class Holder_T, unsigned long N, Small small_T>
+      |                                            ^~~~~~~~~~~~~~~
+Binding for "value-parameter":
+NonTypeTemplateParmDecl 0x55d6fd385890 </project/sample.cpp:10:44, col:58> col:58 'unsigned long' depth 0 index 1 N
+
+1 match.
+
+Match #1:
+
+/project/sample.cpp:15:25: note: "override" binds here
+   15 | struct Derived : Base { void run() {} };
+      |                         ^~~~~~~~~~~~~
+Binding for "override":
+CXXMethodDecl 0x55d6fd387908 </project/sample.cpp:15:25, col:37> col:30 run 'void ()' implicit-inline external-linkage
+|-Overrides: [ 0x55d6fd386308 Base::run 'void ()' ]
+`-CompoundStmt 0x55d6fd387f88 <col:36, col:37>
+
+1 match.
+0 matches.
+
+Match #1:
+
+/project/_deps/other.h:2:1: note: "alias" binds here
+    2 | using Handle = void *;
+      | ^~~~~~~~~~~~~~~~~~~~~
+Binding for "alias":
+TypeAliasDecl 0x55d6fd383eb8 </project/_deps/other.h:2:1, col:21> col:7 referenced Handle 'void *'
+`-PointerType 0x55d6fd2cebe0 'void *'
+  `-BuiltinType 0x55d6fd2ce460 'void'
+
+1 match.
+
+Match #1:
+
+/project/_deps/other.h:3:1: note: "alias" binds here
+    3 | typedef unsigned long long Ticks;
+      | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Binding for "alias":
+TypedefDecl 0x55d6fd383f38 </project/_deps/other.h:3:1, col:28> col:28 referenced Ticks 'unsigned long long'
+`-BuiltinType 0x55d6fd2ce5e0 'unsigned long long'
+
+1 match.

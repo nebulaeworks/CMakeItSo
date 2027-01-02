@@ -14,7 +14,7 @@ import (
 // file.
 type Settings struct {
 	// Affixes are what the case styles put before and after the names of each group: type,
-	// function, variable, parameter, member, enumerator, macro or namespace.
+	// function, variable, parameter, member, enumerator, macro, namespace or concept.
 	Affixes map[string]split.Affixes
 	// OneWordNamespaces says that a namespace has one word.
 	OneWordNamespaces bool
@@ -22,6 +22,7 @@ type Settings struct {
 
 var groups = []string{
 	"type", "function", "variable", "parameter", "member", "enumerator", "macro", "namespace",
+	"concept",
 }
 
 // ReadSettings reads a file of settings: on each line prefix <group> <text>, suffix

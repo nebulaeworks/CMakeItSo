@@ -145,8 +145,9 @@ function(check_format)
 endfunction()
 
 # Has ctags list the names in SOURCE, and the style checker, CHECKER, hold them to the
-# rules, with the words of the index WORDS, if there is one, and NAME_SETTINGS. The report
-# gives each finding its level.
+# rules, with the words of the index WORDS, if there is one, and NAME_SETTINGS. With QUERY,
+# which is for a source, the checker has clang-query look at it and at the headers that it
+# includes, where ctags can't tell enough. The report gives each finding its level.
 function(check_names)
     # A .h file is C++ to ctags unless it is told otherwise.
     set(MAP_ARGS)
@@ -157,13 +158,23 @@ function(check_names)
     if(NOT "${WORDS}" STREQUAL "")
         set(WORD_ARGS --words "${WORDS}")
     endif()
+    set(QUERY_ARGS)
+    set(WHERE)
+    if(NOT "${QUERY}" STREQUAL "")
+        include("${QUERY}")
+        read_compile_command(COMPILE_ARGS COMPILE_DIRECTORY)
+        write_depfile()
+        set(QUERY_ARGS ${QUERY_ARGS_${LANGUAGE}} --depfile "${RESULT}.d")
+        set(WHERE WORKING_DIRECTORY "${COMPILE_DIRECTORY}")
+    endif()
     # Also the kinds that ctags leaves out: locals, prototypes, externs, parameters, those
     # of macros and of templates.
     execute_process(
         COMMAND "${TOOL}" --options=NONE -o - --sort=no --output-format=json
                 ${MAP_ARGS} --kinds-C=+lpxzD --kinds-C++=+lpxzDZ --fields=+na "${SOURCE}"
         COMMAND "${CHECKER}" check --file "${SOURCE}" --language ${LANGUAGE} --tags -
-                --settings "${NAME_SETTINGS}" ${WORD_ARGS}
+                --settings "${NAME_SETTINGS}" ${WORD_ARGS} ${QUERY_ARGS}
+        ${WHERE}
         RESULTS_VARIABLE STATUSES
         OUTPUT_VARIABLE FINDINGS
         ERROR_VARIABLE ERRORS)

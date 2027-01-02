@@ -92,7 +92,11 @@ func TestCheck(t *testing.T) {
 		// The rules and words of the findings, such as single-letter x.
 		want []string
 	}{
-		"a counter":                      {name: name("local", "i")},
+		"a counter": {name: name("local", "i")},
+		"a local that counts nothing": {
+			name: tags.Name{Name: "j", Kind: "local", Line: 1, IsNoCounter: true},
+			want: []string{"single-letter j"},
+		},
 		"another counter":                {name: name("local", "k")},
 		"a counter that is a parameter":  {name: name("parameter", "i"), want: []string{"single-letter i"}},
 		"a counter in a longer name":     {name: name("local", "max_i"), want: []string{"single-letter i"}},

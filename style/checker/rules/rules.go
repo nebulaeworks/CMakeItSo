@@ -56,6 +56,7 @@ var kindGroups = map[string]string{
 	"enumerator": "enumerator",
 	"macro":      "macro",
 	"namespace":  "namespace",
+	"concept":    "concept",
 }
 
 // Check returns what is wrong with names, which are those of one file, in the order of
@@ -93,8 +94,8 @@ func wordsOf(name tags.Name, language Language, settings Settings) []string {
 func isAllowedLetter(name tags.Name) bool {
 	switch name.Name {
 	case "i", "j", "k":
-		// Which of them counts a loop isn't known yet.
-		return name.Kind == "local"
+		// Where it isn't known whether a local counts a loop, nothing is said.
+		return name.Kind == "local" && !name.IsNoCounter
 	case "T":
 		return name.Kind == "tparam" && name.IsTypeParameter
 	case "N":

@@ -808,6 +808,101 @@ quick "a namespace of two words that isn't in small letters either" findings \
 quick "a namespace where it is written another way" pass \
     "$named 'style_name(NAMESPACE camelBack)' && add_cxx 'namespace scaleUnit {}'" "No findings"
 
+# What only a compiler can tell, which clang-query finds for the sources and the headers
+# that they include.
+add_h() { printf '%s\n' "$@" >> include/kit/scale.h; }
+add_hpp() { printf '%s\n' "$@" >> include/kit/label.hpp; }
+one_letter() { printf "'%s' is a single letter: write what it is [single-letter]" "$1"; }
+# A local i that counts nothing, in each place.
+halve_c='add_c "/** */" "int halfValue(int value) {" "    int i = value / 2;" \
+    "    for (int j = 0; j < i; ++j) {}" "    return i;" "}"'
+halve_h='add_h "/** */" "static inline int halfValue(int value) {" "    int i = value / 2;" \
+    "    return i;" "}"'
+quick "a local i that isn't a counter, in C" findings "$named && $halve_c" \
+    "src/scale.c:14: warning: $(one_letter i)" "!'j'" "1 finding."
+quick "a local i that isn't a counter, in C++" findings \
+    "$named && add_cxx '/** */' 'int halfUnit(int value) {' '    int i = value / 2;' \
+        '    for (int k = 0; k < i; ++k) {}' '    return i;' '}'" \
+    "src/label.cpp:" "$(one_letter i)" "!'k'" "1 finding."
+quick "a counter that is declared before its loop" findings \
+    "$named && add_c '/** */' 'int halfValue(int value) {' '    int i;' \
+        '    for (i = 0; i < value; ++i) {}' '    return i;' '}'" \
+    "$(one_letter i)" "1 finding."
+quick "a local i that clang doesn't see" pass \
+    "$named && add_c '#ifdef KIT_ELSEWHERE' && $halve_c && add_c '#endif'" "No findings"
+quick "a local i in a C header" findings "$named && $halve_h" \
+    "include/kit/scale.h:" "$(one_letter i)" "1 finding."
+full "a header that several sources include is one finding" findings \
+    "$named && $halve_h && printf '%s\n' '#include \"kit/scale.h\"' > src/more.c" \
+    "$(one_letter i)" "1 finding."
+quick "a local i in a header that nothing includes" pass \
+    "$named && mkdir -p include/kit && printf '%s\n' '#pragma once' > include/kit/lone.h &&
+        printf '%s\n' 'static inline int halfValue(int value) { int i = value; return i; }' \
+            >> include/kit/lone.h" "No findings"
+quick "a local i in a header outside the code that is checked" pass \
+    "$named && mkdir other && printf '%s\n' '#pragma once' \
+        'static inline int halfUnit(int value) { int i = value; return i; }' > other/lone.h &&
+        add_c '#include \"../other/lone.h\"'" "No findings"
+quick "a local i after a #line that names a file that isn't there" pass \
+    "$named && add_c '#line 1 \"kit/none.y\"' '/** */' 'int halfValue(int value) {' \
+        '    int i = value / 2;' '    return i;' '}'" "No findings"
+# The check of a source runs again when a header of it changes.
+edited='run_check() { cmake/check quick --all && '"$halve_h"' && cmake/check quick --all; }'
+check "a name again after a header changes" findings "" "$edited && $named" "$(one_letter i)"
+
+quick "the element of a range-for that is named i" findings \
+    "$named && add_cxx '/** */' 'void unitValue(const std::string &value) {' \
+        '    for (char i : value) { (void)i; }' '}'" \
+    "$(one_letter i)" "1 finding."
+quick "a single letter for the element of a list in braces" findings \
+    "$named && add_cxx '/** */' 'void unitValue() {' '    for (int v : {1, 2}) { (void)v; }' '}'" \
+    "$(one_letter v)" "1 finding."
+quick "a single letter in a structured binding" findings \
+    "$named && add_cxx '#include <utility>' '/** */' 'int unitValue() {' \
+        '    auto [k, value] = std::pair{1, 2};' '    return k + value;' '}'" \
+    "$(one_letter k)" "1 finding."
+quick "an unknown word in a structured binding in a header" findings \
+    "$named && add_hpp '#include <utility>' '/** */' 'inline int unitValue() {' \
+        '    auto [frob, value] = std::pair{1, 2};' '    return frob + value;' '}'" \
+    "include/kit/label.hpp:" "'frob' is not a known word" "1 finding."
+quick "a single letter that a lambda captures" findings \
+    "$named && add_cxx '/** */' 'int unitValue(int value) {' \
+        '    const auto twice = [x = value] { return x; };' '    return twice();' '}'" \
+    "$(one_letter x)" "1 finding."
+# The standard isn't the compiler's default, so that clang-tidy reads the code too.
+modern='replace CMakeLists.txt "CMAKE_CXX_STANDARD 20" "CMAKE_CXX_STANDARD 23"'
+quick "an unknown word in a concept" findings \
+    "$named && $modern && add_cxx '/** */' 'template <class value_T> concept Frob = true;'" \
+    "'frob' in Frob is not a known word" "1 finding."
+quick "a single letter for a value parameter of a qualified type" findings \
+    "$named && add_cxx '#include <cstddef>' '/** */' 'template <std::size_t M> struct Unit {};'" \
+    "'m' in M is a single letter" "1 finding."
+quick "a single letter for a template template parameter" findings \
+    "$named && add_cxx '/** */' 'template <template <class> class H> struct Unit {};'" \
+    "'h' in H is a single letter" "1 finding."
+quick "a concept's suffix isn't part of its name" pass \
+    "$named 'style_name(CONCEPT CamelCase SUFFIX C)' && $modern &&
+        add_cxx '/** */' 'template <class value_T> concept UnitC = true;'" "No findings"
+# clang-tidy reads it as an older standard than the compiler's default, which clang-query
+# is told of.
+quick "a concept in the compiler's standard" findings \
+    "$named && add_cxx '/** */' 'template <class value_T> concept Frob = true;'" \
+    "'frob' in Frob is not a known word"
+
+# A clang-query that fails, to see when it runs.
+printf '#!/bin/sh\nexit 3\n' > "$work/no-query"
+chmod +x "$work/no-query"
+no_query="-DCLANG_QUERY_EXECUTABLE='$work/no-query'"
+check "clang-query isn't run where nothing needs it" pass "$no_query" \
+    "$named && run_check() { cmake/check full --all; } &&
+        add_c '/** */' 'int halfValue(int value) {' \
+            '    for (int unit = 0; unit < value; ++unit) {}' '    return value;' '}' &&
+        add_cxx '/** */' 'template <class value_T> value_T halfUnit(value_T value) {' \
+            '    return value;' '}'" "No findings"
+quick "a clang-query that fails" findings \
+    "$named && args=\$args\" $no_query\" && $halve_c" \
+    "error: names failed (" "[tool-failed]"
+
 # Comment rules alone need no ctags.
 no_ctags=-DCTAGS_EXECUTABLE=/no/ctags
 check "names: no ctags" configure "$no_ctags" "true" "need Universal Ctags" "CTAGS_EXECUTABLE"
@@ -815,6 +910,11 @@ check "names: another ctags" configure "-DCTAGS_EXECUTABLE=$(type -P true)" "tru
     "need Universal Ctags"
 check "names: no ctags needed without rules for names" pass "$no_ctags" \
     "policies 'style_policy(GLOBAL MISSING_COMMENT WARN)'"
+check "names: no clang-query" configure "-DCLANG_QUERY_EXECUTABLE=/no/clang-query" "true" \
+    "need clang-query" "CLANG_QUERY_EXECUTABLE"
+check "names: no clang-query needed for namespaces" pass \
+    "-DCLANG_QUERY_EXECUTABLE=/no/clang-query" \
+    "policies 'style_name(NAMESPACE lower_case)' 'style_policy(GLOBAL CASE_STYLE WARN)'"
 quick "a checker that fails" findings \
     "policies 'style_name(NAMESPACE lower_case)' 'style_policy(GLOBAL CASE_STYLE WARN)' &&
         checker=-DSTYLE_CHECKER_EXECUTABLE=$(type -P false)" \

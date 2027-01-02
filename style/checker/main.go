@@ -4,6 +4,8 @@
 // them up in:
 //
 //	style-checker check --file FILE --language C|CXX|H --tags FILE --settings FILE [--words FILE]
+//	    [--clang-query PROGRAM --database DIR --root DIR --dir DIR... --depfile FILE
+//	    [--clang-arg ARGUMENT]...]
 //	style-checker split [--prefix P]... [--suffix S]... [--module-prefix M]...
 //	style-checker index --tagger FILE [--words FILE]... [--project-words FILE] --output FILE
 //
@@ -12,6 +14,12 @@
 // index. H is the language of a .h header that may be C or C++. Each finding is printed as
 // <file>:<line>: warning: <text> [<rule>]. It has no level: the report gives it one.
 // Without --words, the rules that look words up aren't checked.
+//
+// With --clang-query, which is for a source file, what ctags can't tell is found where it
+// is needed, and the headers that the file includes are covered too. --database is the
+// build directory, --root that of the project, each --dir one with code to check, --depfile
+// what the compiler lists as the file's headers, and each --clang-arg an option of
+// clang-query.
 //
 // For split, each line of standard input is a name, which may be preceded by its kind,
 // template-parameter or c-type-alias, and a tab. The words of each name are printed on a
@@ -24,13 +32,18 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/nebulaeworks/CMakeItSo/style/checker/facts"
 	"github.com/nebulaeworks/CMakeItSo/style/checker/rules"
 	"github.com/nebulaeworks/CMakeItSo/style/checker/split"
 	"github.com/nebulaeworks/CMakeItSo/style/checker/tags"
@@ -39,7 +52,8 @@ import (
 
 const (
 	checkUsage = "style-checker check --file FILE --language C|CXX|H --tags FILE " +
-		"--settings FILE [--words FILE]"
+		"--settings FILE [--words FILE]\n           [--clang-query PROGRAM --database DIR " +
+		"--root DIR --dir DIR... --depfile FILE [--clang-arg ARGUMENT]...]"
 	splitUsage = "style-checker split [--prefix P]... [--suffix S]... [--module-prefix M]..."
 	indexUsage = "style-checker index --tagger FILE [--words FILE]... " +
 		"[--project-words FILE] --output FILE"
@@ -66,7 +80,7 @@ func main() {
 }
 
 // run does what arguments say, and returns the exit status: 0, or 2 if it couldn't.
-func run(arguments []string, input io.Reader, output, errors io.Writer) int {
+func run(arguments []string, input io.Reader, output, complaints io.Writer) int {
 	var err error
 	switch {
 	case len(arguments) > 0 && arguments[0] == "check":
@@ -76,11 +90,11 @@ func run(arguments []string, input io.Reader, output, errors io.Writer) int {
 	case len(arguments) > 0 && arguments[0] == "index":
 		err = writeIndex(arguments[1:])
 	default:
-		fmt.Fprintln(errors, usage)
+		fmt.Fprintln(complaints, usage)
 		return 2
 	}
 	if err != nil {
-		fmt.Fprintf(errors, "style-checker: %v\n", err)
+		fmt.Fprintf(complaints, "style-checker: %v\n", err)
 		return 2
 	}
 	return 0
@@ -106,11 +120,21 @@ func checkNames(arguments []string, input io.Reader, output io.Writer) error {
 	tagged := flags.String("tags", "", "what ctags lists for it")
 	set := flags.String("settings", "", "how names of the language are written")
 	index := flags.String("words", "", "the index of the words")
+	var source compiled
+	flags.StringVar(&source.tool, "clang-query", "", "clang-query")
+	flags.StringVar(&source.database, "database", "", "the build directory")
+	flags.StringVar(&source.root, "root", "", "the directory of the project")
+	flags.StringVar(&source.depfile, "depfile", "", "the headers of the file")
+	flags.Var(&source.directories, "dir", "a directory with code to check")
+	flags.Var(&source.arguments, "clang-arg", "an option of clang-query")
 	if err := parse(flags, arguments); err != nil {
 		return err
 	}
 	if *file == "" || *tagged == "" || *set == "" {
 		return fmt.Errorf("--file, --tags and --settings are needed\n%s", usage)
+	}
+	if source.tool != "" && (source.database == "" || source.root == "" || source.depfile == "") {
+		return fmt.Errorf("--clang-query needs --database, --root and --depfile\n%s", usage)
 	}
 	languages := []rules.Language{rules.C, rules.CXX, rules.Header}
 	if !slices.Contains(languages, rules.Language(*language)) {
@@ -147,12 +171,128 @@ func checkNames(arguments []string, input io.Reader, output io.Writer) error {
 		return err
 	}
 
+	// The names of each file: this one, and those that only clang-query can see into.
+	files := map[string][]tags.Name{*file: names}
+	if source.tool != "" {
+		added, err := source.findNames(*file, names, rules.Language(*language) == rules.CXX)
+		if err != nil {
+			return err
+		}
+		for path, more := range added {
+			files[path] = append(files[path], more...)
+		}
+	}
+
 	printed := bufio.NewWriter(output)
-	for _, finding := range rules.Check(names, rules.Language(*language), settings, known) {
-		fmt.Fprintf(printed, "%s:%d: warning: %s [%s]\n", *file, finding.Line, finding.Text,
-			finding.Rule)
+	paths := make([]string, 0, len(files))
+	for path := range files {
+		paths = append(paths, path)
+	}
+	slices.Sort(paths)
+	for _, path := range paths {
+		for _, finding := range rules.Check(files[path], rules.Language(*language), settings, known) {
+			fmt.Fprintf(printed, "%s:%d: warning: %s [%s]\n", path, finding.Line, finding.Text,
+				finding.Rule)
+		}
 	}
 	return printed.Flush()
+}
+
+// compiled is what clang-query needs to look at a source file.
+type compiled struct {
+	tool, database, root, depfile string
+	directories, arguments        values
+}
+
+// isBelow reports whether path is in directory, at any depth.
+func isBelow(path, directory string) bool {
+	relative, err := filepath.Rel(directory, path)
+	return err == nil && relative != ".." && !strings.HasPrefix(relative, "../")
+}
+
+// headers returns the files with code to check that the source includes.
+func (c compiled) headers(file, directory string) ([]string, error) {
+	depfile, err := os.ReadFile(c.depfile)
+	if err != nil {
+		return nil, err
+	}
+	var headers []string
+	for _, path := range facts.Dependencies(string(depfile), directory) {
+		isChecked := slices.ContainsFunc(c.directories, func(d string) bool { return isBelow(path, d) })
+		if isChecked && path != file && !isBelow(path, c.database) {
+			headers = append(headers, path)
+		}
+	}
+	return headers, nil
+}
+
+// findNames returns what clang-query adds to the names of file, which ctags listed as
+// listed, and of the headers that it includes. It only runs if one of them needs it.
+func (c compiled) findNames(file string, listed []tags.Name, isCXX bool) (map[string][]tags.Name, error) {
+	directory, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	headers, err := c.headers(file, directory)
+	if err != nil {
+		return nil, err
+	}
+	code, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	isNeeded := isCXX && facts.HasUnlisted(code) || slices.ContainsFunc(listed, func(n tags.Name) bool {
+		return n.Kind == "local" && facts.IsCounterName(n.Name)
+	})
+	for _, header := range headers {
+		if isNeeded {
+			break
+		}
+		// What the compiler couldn't find is in the list as it was written.
+		code, err := os.ReadFile(header)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		isNeeded = facts.HasCounterName(code) || isCXX && facts.HasUnlisted(code)
+	}
+	if !isNeeded {
+		return nil, nil
+	}
+
+	arguments := append([]string{"-p", c.database}, c.arguments...)
+	arguments = append(arguments, facts.Options(c.root, filepath.Join(c.database, "_deps"))...)
+	printed, err := facts.Run(c.tool, append(arguments, file))
+	if err != nil {
+		return nil, err
+	}
+	read := map[string][]string{}
+	found, err := facts.Read(bytes.NewReader(printed), directory, func(path string) ([]string, error) {
+		if lines, isRead := read[path]; isRead {
+			return lines, nil
+		}
+		// A #line can name a file that isn't there, which has no names to look at.
+		code, err := os.ReadFile(path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		read[path] = strings.Split(string(code), "\n")
+		return read[path], nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Some of these are in what ctags lists too. Their findings are the same, which the
+	// report makes one of.
+	names := facts.Names(found)
+	for path := range names {
+		if path != file && !slices.Contains(headers, path) {
+			delete(names, path)
+		}
+	}
+	return names, nil
 }
 
 // splitNames prints the words of each name of input.

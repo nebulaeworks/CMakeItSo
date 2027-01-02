@@ -22,7 +22,11 @@
 # style/checker/. Where one of them is above OFF, configuring builds it, which needs Go.
 # -DSTYLE_CHECKER_EXECUTABLE=<path> names a built one to use instead. CASE_STYLE needs it
 # too where a C++ namespace is written in lower_case, as it then has to be one word.
-# Universal Ctags lists the names for it, and configuring stops without it.
+# Universal Ctags lists the names for it, and configuring stops without it. What ctags
+# can't tell about a source and its headers, such as whether i counts a loop, clang-query
+# finds, where the code needs that. Where a rule for names is on, configuring stops without
+# it too. Where clang can't compile some code, nothing is said about what it didn't make
+# sense of. A header that no source includes is only checked for what ctags lists.
 #
 # The rules for names also need words. Where one of them is above OFF, configuring
 # downloads the word file of LanguageTool's English tagger and indexes it, with
@@ -536,10 +540,11 @@ function(_style_write_name_settings FILE LANGUAGES)
     set(GROUP_enumerator ENUMERATOR)
     set(GROUP_macro MACRO)
     set(GROUP_namespace NAMESPACE)
+    set(GROUP_concept CONCEPT)
 
     set(LINES)
     foreach(LANGUAGE IN LISTS LANGUAGES)
-        foreach(GROUP type function variable parameter member enumerator macro namespace)
+        foreach(GROUP type function variable parameter member enumerator macro namespace concept)
             foreach(KIND IN LISTS GROUP_${GROUP})
                 _style_find_name(NAME ${KIND} ${LANGUAGE})
                 if("${NAME}" MATCHES "^[^|]*\\|([^|]*)\\|([^|]*)$")
@@ -566,12 +571,51 @@ function(_style_write_name_settings FILE LANGUAGES)
     file(CONFIGURE OUTPUT "${FILE}" CONTENT "@TEXT@\n" @ONLY)
 endfunction()
 
+# Writes to FILE what the checker needs to have clang-query look at a source, which is
+# where ctags can't tell enough, and stops if clang-query isn't there.
+function(_style_write_query FILE)
+    find_program(CLANG_QUERY_EXECUTABLE clang-query)
+    mark_as_advanced(CLANG_QUERY_EXECUTABLE)
+    # A path that was given isn't looked at by find_program().
+    if(NOT EXISTS "${CLANG_QUERY_EXECUTABLE}")
+        message(FATAL_ERROR "The style rules for names need clang-query, and it wasn't found. "
+            "Install it, set CLANG_QUERY_EXECUTABLE to it, or turn those rules OFF.")
+    endif()
+    _policies_get(style DIRS CASE_DIRS)
+    set(COMMON --clang-query "${CLANG_QUERY_EXECUTABLE}" --database "${PROJECT_BINARY_DIR}"
+        --root "${PROJECT_SOURCE_DIR}")
+    foreach(CHECKED_DIR IN LISTS DIRS)
+        cmake_path(ABSOLUTE_PATH CHECKED_DIR BASE_DIRECTORY "${PROJECT_SOURCE_DIR}" NORMALIZE)
+        list(APPEND COMMON --dir "${CHECKED_DIR}")
+    endforeach()
+    set(TEXT "")
+    foreach(LANGUAGE C CXX)
+        set(ARGS ${COMMON})
+        # CMake leaves out the standard where it is the compiler's default. Clang can have
+        # another.
+        set(STANDARD "${CMAKE_${LANGUAGE}_STANDARD_COMPUTED_DEFAULT}")
+        set(KIND STANDARD)
+        if(CMAKE_${LANGUAGE}_EXTENSIONS_COMPUTED_DEFAULT)
+            set(KIND EXTENSION)
+        endif()
+        foreach(OPTION IN LISTS CMAKE_${LANGUAGE}${STANDARD}_${KIND}_COMPILE_OPTION)
+            list(APPEND ARGS --clang-arg "--extra-arg-before=${OPTION}")
+        endforeach()
+        foreach(OPTION IN LISTS ARCHITECTURE_CLANG_ARGS)
+            list(APPEND ARGS --clang-arg "--extra-arg=${OPTION}")
+        endforeach()
+        string(APPEND TEXT "set(QUERY_ARGS_${LANGUAGE} [==[${ARGS}]==])\n")
+    endforeach()
+    file(CONFIGURE OUTPUT "${FILE}" CONTENT "@TEXT@" @ONLY)
+endfunction()
+
 # Gets what the rules for names and comments need, for add_static_analysis(), which has
 # all of the policies before it: the checker where such a rule is on, and the words where
 # one looks them up. Sets STYLE_CHECKS_NAMES in the caller to whether the names of each
 # file are to be checked, and if they are, STYLE_CTAGS, STYLE_CHECKER, STYLE_WORDS, which
-# is empty where no rule looks words up, and STYLE_NAME_SETTINGS_<C|CXX|H> to the files in
-# DIR that say how names of that language are written, H being a .h header.
+# is empty where no rule looks words up, STYLE_NAME_SETTINGS_<C|CXX|H> to the files in
+# DIR that say how names of that language are written, H being a .h header, and
+# STYLE_QUERY to the file for the sources that clang-query may look at, or to nothing.
 function(_style_prepare_names DIR)
     # Every rule but these two is about a name or a comment, which the checker reads.
     set(CHECKER_RULES ${_STYLE_RULES})
@@ -584,6 +628,7 @@ function(_style_prepare_names DIR)
     set(NEEDS_CHECKER FALSE)
     set(NEEDS_WORDS FALSE)
     set(CHECKS_NAMES FALSE)
+    set(CHECKS_WORDS FALSE)
     foreach(RULE_NAME IN LISTS CHECKER_RULES)
         foreach(LANGUAGE IN LISTS _STYLE_LANGUAGES)
             _style_wants_rule(WANTED ${RULE_NAME} ${LANGUAGE})
@@ -594,6 +639,7 @@ function(_style_prepare_names DIR)
                 endif()
                 if(RULE_NAME IN_LIST CHECKED_RULES)
                     set(CHECKS_NAMES TRUE)
+                    set(CHECKS_WORDS TRUE)
                 endif()
             endif()
         endforeach()
@@ -634,6 +680,12 @@ function(_style_prepare_names DIR)
         _style_write_name_settings("${DIR}/${NAME}" "${LANGUAGES_${LANGUAGE}}")
         set(STYLE_NAME_SETTINGS_${LANGUAGE} "${DIR}/${NAME}" PARENT_SCOPE)
     endforeach()
+    # A namespace is one word whatever clang makes of the code.
+    set(STYLE_QUERY "" PARENT_SCOPE)
+    if(CHECKS_WORDS)
+        _style_write_query("${DIR}/names-query.cmake")
+        set(STYLE_QUERY "${DIR}/names-query.cmake" PARENT_SCOPE)
+    endif()
 endfunction()
 
 # ---- For the report ----------------------------------------------------------
