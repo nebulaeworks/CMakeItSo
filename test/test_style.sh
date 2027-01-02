@@ -365,6 +365,227 @@ full "reviewed.txt can't accept a finding with a level" findings \
     "unformat_c && last conf/reviewed.txt 'src/scale.c | clang-format | *'" "$c_finding" \
     "conf/reviewed.txt:1: this entry no longer matches anything" "2 findings."
 
+# ---- How names are written ---------------------------------------------------
+
+rejected "a name of an unknown kind" "'style_name(VALUE camelBack)'" \
+    "style_name(VALUE camelBack): there is no such kind. There are: TYPE CONCEPT FUNCTION"
+rejected "a name in an unknown case" "'style_name(TYPE PascalCase)'" \
+    "style_name(TYPE PascalCase): there is no such case. There are: lower_case UPPER_CASE camelBack CamelCase"
+rejected "a name without a case" "'style_name(TYPE)'" "style_name(TYPE) needs a kind and a case"
+rejected "a name in an unknown language" "'style_name(TYPE CamelCase LANGUAGE Rust)'" \
+    "style_name(TYPE CamelCase): there is no language Rust. There are: C and CXX"
+rejected "a prefix with other characters" "'style_name(MEMBER lower_case PREFIX m-)'" \
+    "style_name(MEMBER lower_case): PREFIX can only have letters, digits and _"
+rejected "a suffix without a value" "'style_name(MEMBER lower_case SUFFIX)'" \
+    "style_name(MEMBER lower_case): SUFFIX needs a value"
+rejected "a name with an argument too many" "'style_name(TYPE CamelCase lower)'" \
+    "style_name(TYPE CamelCase lower): unknown arguments: lower"
+rejected "the same name twice" "'style_name(TYPE CamelCase)' 'style_name(TYPE lower_case)'" \
+    "style_name(TYPE lower_case) has already been set"
+rejected "a name of a preset" "'style_preset_name(TYPE CamelCase)'" \
+    "style_preset_name(): this is only for preset files. Use style_name() in policies"
+check "a name after the checks" configure "" \
+    "$after && policies 'style_name(TYPE CamelCase)'" \
+    "style_name(TYPE CamelCase) has to come before add_static_analysis()"
+check "only names, without add_static_analysis()" configure "" \
+    "$without_analysis && policies 'style_name(TYPE CamelCase)'" \
+    "There are style policies, but add_static_analysis() is never called"
+
+# ---- Case styles -------------------------------------------------------------
+
+# The code that these add isn't formatted.
+no_format="'style_policy(GLOBAL FORMAT OFF BECAUSE \"f\")'"
+cased="policies $preset $no_format"
+# Names of several kinds, written wrongly.
+wrong_c() {
+    cat >> src/scale.c <<'EOF'
+struct Bad_Tag {
+    int Bad_Field;
+};
+enum scale_step { lower_step };
+static const int file_limit = 2;
+#define DOUBLE_OF(x) ((x) * 2)
+/** */
+int Bad_Function(const int Bad_Parameter) {
+    static int Kept_Count = 0;
+    int First_One = file_limit, Second_One = DOUBLE_OF(Bad_Parameter);
+    struct Bad_Tag tag = {First_One};
+    Kept_Count += tag.Bad_Field + Second_One + lower_step;
+    return Kept_Count;
+}
+EOF
+}
+wrong_cxx() {
+    # A concept needs the -std that CMake leaves out for the compiler's own standard.
+    replace CMakeLists.txt "CMAKE_CXX_STANDARD 20" "CMAKE_CXX_STANDARD 23" &&
+        cat >> src/label.cpp <<'EOF'
+namespace Kit_Space {
+constexpr int max_count = 4;
+using Bad_alias = int;
+template <class value_T> concept bad_concept = true;
+struct bad_widget {
+    void Bad_Method() {}
+    int count = max_count;
+
+  private:
+    Bad_alias Private_Field = 0;
+};
+enum class Colour { dark_red };
+} // namespace Kit_Space
+EOF
+}
+wrong="invalid case style for"
+
+quick "wrong names in C" findings "$cased && wrong_c" \
+    "src/scale.c:" "warning: $wrong struct 'Bad_Tag' [case-style]" \
+    "Seen by: readability-identifier-naming Why: the case of a name tells what kind" \
+    "Instead: Write it in the case that is configured for its kind" \
+    "case-style | src/scale.c | <why it is right here> | struct Bad_Tag {" \
+    "$wrong member 'Bad_Field'" "$wrong enum constant 'lower_step'" \
+    "$wrong global constant 'file_limit'" "$wrong macro definition 'DOUBLE_OF'" \
+    "$wrong function 'Bad_Function'" "$wrong constant parameter 'Bad_Parameter'" \
+    "$wrong static variable 'Kept_Count'" "$wrong variable 'First_One'" \
+    "$wrong variable 'Second_One'"
+quick "wrong names in C++" findings "$cased && wrong_cxx" \
+    "$wrong namespace 'Kit_Space' [case-style]" "$wrong constexpr variable 'max_count'" \
+    "$wrong type alias 'Bad_alias'" "$wrong concept 'bad_concept'" "$wrong struct 'bad_widget'" \
+    "$wrong method 'Bad_Method'" "$wrong private member 'Private_Field'" \
+    "$wrong enum constant 'dark_red'"
+full "wrong names" findings "$cased && wrong_c && wrong_cxx" \
+    "$wrong struct 'Bad_Tag' [case-style]" "$wrong struct 'bad_widget' [case-style]"
+
+# Each file also has a name that is reported, to show that it is checked.
+exempt() {
+    mkdir -p vendor &&
+        printf '%s\n' '#pragma once' '#define vendorMacro 1' 'void HAL_Weak_Callback(int value);' \
+            > vendor/vendor.h &&
+        printf '%s\n' '/* A guard' ' * after comments. */' '// and another' '#ifndef kit_guard_h' \
+            '#define kit_guard_h' '#define _kit_private 1' '#define wrong_macro 1' '#endif' \
+            > include/kit/guard.h &&
+        last CMakeLists.txt 'target_include_directories(kit PRIVATE vendor)' &&
+        cat >> src/scale.c <<'EOF' &&
+#include "kit/guard.h"
+#include <vendor.h>
+void HAL_Weak_Callback(int value) { (void)value; }
+/** */
+int test_outside_the_tests(void) { return 0; }
+EOF
+        cat >> src/label.cpp <<'EOF' &&
+#include <cstddef>
+#include <utility>
+struct Buffer {
+    using value_type = int;
+    using iterator = int *;
+    void push_back(value_type) {}
+    static constexpr bool value = true;
+    struct my_size_type {};
+};
+template <std::size_t N, std::size_t... Is> void expandAll(std::index_sequence<Is...>) {}
+extern "C" int LLVMFuzzerTestOneInput(const unsigned char *, unsigned long) { return 0; }
+EOF
+        cat >> test/kit_test.cpp <<'EOF'
+void test_scaling() {}
+void scaling_test() {}
+void Latest_Scaling() {}
+EOF
+}
+quick "names that aren't checked" findings "$cased && exempt" \
+    "$wrong macro definition 'wrong_macro'" "$wrong function 'test_outside_the_tests'" \
+    "$wrong struct 'my_size_type'" "$wrong function 'Latest_Scaling'" \
+    "!kit_guard_h" "!_kit_private" "!vendorMacro" "!'HAL_Weak_Callback'" "!'value_type'" \
+    "!'iterator'" "!'push_back'" "!variable 'value'" "!'N'" "!'Is'" \
+    "!'LLVMFuzzerTestOneInput'" "!'test_scaling'" "!'scaling_test'"
+
+# scale.h is included by C and C++, only.h by C++ alone.
+headers='printf "%s\n" "struct scale_range {};" "struct ScaleLimit {};" >> include/kit/scale.h &&
+    printf "%s\n" "#pragma once" "struct only_here {};" "struct OnlyThere {};" \
+        > include/kit/only.h &&
+    printf "%s\n" "struct label_style {};" >> include/kit/label.hpp &&
+    replace src/label.cpp "#include \"kit/label.hpp\"" "#include \"kit/label.hpp\"
+#include \"kit/only.h\"
+#include \"../include/kit/scale.h\""'
+quick "the language of a header" findings "$cased && $headers" \
+    "include/kit/scale.h:" "$wrong struct 'ScaleLimit'" "!'scale_range'" \
+    "include/kit/only.h:2: warning: $wrong struct 'only_here'" "!'OnlyThere'" \
+    "include/kit/label.hpp:" "$wrong struct 'label_style'" "3 findings."
+
+quick "a kind for both languages" findings "$cased 'style_name(FUNCTION lower_case)'" \
+    "$wrong function 'scaleValue'" "$wrong function 'formatLabel'"
+quick "a kind for one language" findings \
+    "$cased 'style_name(FUNCTION lower_case LANGUAGE CXX)'" \
+    "$wrong function 'formatLabel'" "!'scaleValue'"
+quick "a kind for one language over one for both" findings \
+    "$cased 'style_name(FUNCTION camelBack LANGUAGE C)' 'style_name(FUNCTION lower_case)'" \
+    "$wrong function 'formatLabel'" "!'scaleValue'"
+affix='printf "%s\n" "struct Widget {" "    int count = 0;" "    int m_size = 0;" "" \
+    "  private:" "    int total = 0;" "};" >> src/label.cpp &&
+    printf "%s\n" "struct range_of {" "    int low;" "};" >> src/scale.c'
+quick "a prefix, which private members also need" findings \
+    "$cased 'style_name(MEMBER lower_case PREFIX m_ LANGUAGE CXX)' && $affix" \
+    "$wrong member 'count'" "$wrong private member 'total'" "!'m_size'" "!'low'"
+follows='printf "%s\n" "/** */" "int sumOf(int first_part) {" "    int whole_sum = first_part;" \
+    "    return whole_sum;" "}" >> src/scale.c'
+quick "kinds that follow the variables" findings \
+    "$cased 'style_name(VARIABLE camelBack)' && $follows" \
+    "$wrong parameter 'first_part'" "$wrong variable 'whole_sum'" \
+    "$wrong local constant 'scale_correct'" "!'percent'"
+
+# Only a const that the whole program has one of is a constant.
+consts='printf "%s\n" "struct Gadget {" "    const int SerialId = 1;" \
+    "    static const int max_uses = 2;" "" "  private:" "    const int OwnerId = 3;" "};" \
+    >> src/label.cpp &&
+    printf "%s\n" "/** */" "int countUp(void) {" "    static const int first_step = 1;" \
+        "    return first_step;" "}" >> src/scale.c'
+quick "what is a constant" findings "$cased && $consts" \
+    "$wrong member 'SerialId'" "$wrong private member 'OwnerId'" \
+    "$wrong class constant 'max_uses'" "!'first_step'"
+quick "const members have the style of members" findings \
+    "$cased 'style_name(PRIVATE_MEMBER lower_case PREFIX m_ LANGUAGE CXX)' &&
+        printf '%s\n' 'class Gadget {' '    const int owner_id = 3;' '    const int m_serial = 1;' \
+            '};' >> src/label.cpp" \
+    "$wrong private member 'owner_id'" "!'m_serial'"
+
+# Without a preset, only what the project names is checked.
+only_constants="policies 'style_name(CONSTANT UPPER_CASE)' 'style_policy(GLOBAL CASE_STYLE WARN)'"
+constants='printf "%s\n" "static const int file_limit = 2;" "/** */" \
+    "int Bad_Function(const int Fixed_One) {" "    const int Local_One = Fixed_One;" \
+    "    return Local_One + file_limit;" "}" >> src/scale.c'
+quick "one kind without a preset" findings "$only_constants && $constants" \
+    "$wrong global constant 'file_limit'" "!'Fixed_One'" "!'Local_One'" "!'Bad_Function'" \
+    "1 finding."
+quick "names without a level" pass "policies 'style_name(FUNCTION lower_case)'" \
+    "No findings" "!case style"
+
+# check quick only runs clang on the C++ tests to look at their names.
+warned='replace CMakeLists.txt "set(CMAKE_CXX_STANDARD 20)" "set(CMAKE_CXX_STANDARD 20)
+add_compile_options(-Wall -Werror)" &&
+    replace test/kit_test.cpp "int main() {" "int main() {
+    int unused_value = 0;"'
+quick "case styles with the project's -Werror" pass "$cased && $warned" \
+    "No findings" "!unused_value"
+quick "case styles at OFF" pass \
+    "$cased 'style_policy(GLOBAL CASE_STYLE OFF BECAUSE \"o\")' && wrong_c &&
+        run_check() { cmake/check quick --all && ! ls -d build/static-analysis/case-*; }" \
+    "!case style"
+quick "case styles at OFF for one language" findings \
+    "$cased 'style_policy(LANGUAGE C CASE_STYLE OFF BECAUSE \"c\")' && wrong_c && wrong_cxx" \
+    "$wrong struct 'bad_widget'" "!'Bad_Tag'" "!'Bad_Function'"
+quick "case styles at OFF for some files" findings \
+    "$cased 'style_policy(PATHS src/scale.c CASE_STYLE OFF BECAUSE \"p\")' && wrong_c && wrong_cxx" \
+    "$wrong struct 'bad_widget'" "!'Bad_Tag'" "!'Bad_Function'"
+quick "case styles at FAIL" findings "$cased 'style_policy(GLOBAL CASE_STYLE FAIL)' && wrong_c" \
+    "error: $wrong struct 'Bad_Tag'" "!To keep it"
+
+bad_value='printf "%s\n" "int Bad_Value = 1;" >> src/scale.c'
+kept="accept 'case-style | src/scale.c | generated | int Bad_Value = 1;'"
+quick "an accepted name" pass "$cased && $bad_value && $kept && $show_report" \
+    "No findings" "Accepted, as conf/style_accepted.txt says:" "$wrong global variable 'Bad_Value'"
+full "an accepted name" pass \
+    "$cased && $bad_value && accept 'CASE_STYLE | src/* | generated | int Bad_Value = 1;'" \
+    "No findings"
+full "an accepted name that is gone" findings "$cased && $kept" \
+    "conf/style_accepted.txt:1: this entry no longer matches anything"
+
 # ---- With behaviour policies too ---------------------------------------------
 
 both='printf "%s\n" "HeaderFilterRegex: /(include|src|test)/" > conf/clang-tidy &&
@@ -392,6 +613,24 @@ quick "neither side accepts the other's" findings \
         accept 'suspicious-code | src/scale.c | r | int half = value / 2;' &&
         last conf/behaviour_accepted.txt 'clang-format | src/scale.c | r | *'" \
     "$c_warning" "2 findings."
+
+# Neither the project's settings nor those next to a header say how names are written.
+own_settings='printf "%s\n" "CheckOptions:" \
+        "  readability-identifier-naming.FunctionCase: lower_case" >> conf/clang-tidy &&
+    printf "%s\n" "CheckOptions:" "  readability-identifier-naming.FunctionCase: CamelCase" \
+        > include/.clang-tidy'
+quick "the project's own clang-tidy settings" pass "policies $preset && $own_settings" \
+    "No findings"
+own_check='printf "%s\n" "Checks: -*,readability-identifier-naming" "CheckOptions:" \
+    "  readability-identifier-naming.GlobalVariableCase: lower_case" > conf/clang-tidy'
+quick "the project's own check of names, with case styles at OFF" findings \
+    "$own_check && $cased 'style_policy(PATHS src/* CASE_STYLE OFF BECAUSE \"p\")' && $bad_value" \
+    "$wrong global variable 'Bad_Value' [readability-identifier-naming]" "!case-style" \
+    "1 finding."
+quick "case styles with behaviour policies" findings \
+    "$both && $own_settings && $cased && $bad_value" \
+    "$wrong global variable 'Bad_Value' [case-style]" "!'scaleValue'" "1 finding." \
+    "A style warning that is right to keep goes in conf/style_accepted.txt"
 
 # ---- For a commit ------------------------------------------------------------
 

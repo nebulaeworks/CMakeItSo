@@ -14,20 +14,30 @@
 #       BECAUSE "tests say it themselves")
 #
 # Include the policies before add_static_analysis(). Only the policies of the top-level
-# project count. -DSTYLE_ENFORCE=OFF turns them off. Of the rules, only FORMAT is checked
-# so far: the others have levels, but nothing that finds them.
+# project count. -DSTYLE_ENFORCE=OFF turns them off. Of the rules, only FORMAT and
+# CASE_STYLE are checked so far: the others have levels, but nothing that finds them.
 #
-# style_preset() sets the levels that are listed in style/presets/<name>_preset.cmake.
-# Without a preset, everything is OFF that the project doesn't set, but formatting.
+# style_preset() sets the levels and the ways of writing names that are listed in
+# style/presets/<name>_preset.cmake. Without a preset, everything is OFF that the project
+# doesn't set, but formatting.
 #
-# FORMAT is what add_static_analysis() has clang-format check. Where a preset or a policy
-# gives it a level, that holds, and an accepted finding goes in style_accepted.txt, in the
-# configuration directory of add_static_analysis():
+# An accepted finding goes in style_accepted.txt, in the configuration directory of
+# add_static_analysis():
 #
 #   <rule> | <path> | <reason> | <the line of code>
 #
-# A formatting finding is about the whole file, so * stands for its code. Where nothing
-# says what level FORMAT has, formatting is checked as it is without style policies.
+# FORMAT is what add_static_analysis() has clang-format check. Where a preset or a policy
+# gives it a level, that holds. A formatting finding is about the whole file, so * stands
+# for its code. Where nothing says what level FORMAT has, formatting is checked as it is
+# without style policies.
+#
+# CASE_STYLE is a name that isn't written as style_name() or the preset says for its kind.
+# clang-tidy's readability-identifier-naming finds it, with a configuration of its own, so
+# the project's clang-tidy file has no say in it. Each source is checked with the
+# configuration of its language, and each header by the sources of the language that it is
+# for: a .hpp header is C++, and a .h header C if a C source includes it. Standard member
+# names, such as push_back and value_type, include guards, macros whose names start with _
+# and test functions aren't checked.
 cmake_policy(VERSION 3.24)
 if(POLICY CMP0174)
     # Empty arguments stay empty.
@@ -103,13 +113,17 @@ _style_text(SCENARIO_COMMENT
     "a test should say what it shows without its code being read"
     "Describe it with @GIVEN, @WHEN and @THEN")
 set(_STYLE_LANGUAGES C CXX)
+# What style_name() takes.
+set(_STYLE_KINDS TYPE CONCEPT FUNCTION VARIABLE PARAMETER MEMBER PRIVATE_MEMBER GLOBAL
+    STATIC CONSTANT ENUMERATOR MACRO NAMESPACE)
+set(_STYLE_CASES lower_case UPPER_CASE camelBack CamelCase)
 # What common/policies.cmake needs to know.
 set(_STYLE_KEYS LEVEL)
 set(_STYLE_SCOPES GLOBAL LANGUAGE GROUP SUBSYSTEM PATHS)
 set(_STYLE_OPTIONS "")
 set(_STYLE_PRESET_KEY "")
 # For _style_finish(), which runs in the top directory.
-foreach(_STYLE_NAME RULES LANGUAGES KEYS SCOPES OPTIONS PRESET_KEY)
+foreach(_STYLE_NAME RULES LANGUAGES KINDS CASES KEYS SCOPES OPTIONS PRESET_KEY)
     set(_STYLE_${_STYLE_NAME} "${_STYLE_${_STYLE_NAME}}" CACHE INTERNAL "")
 endforeach()
 
@@ -122,10 +136,89 @@ function(style_preset_rule RULE_NAME)
     set(_STYLE_PRESET_RULES "${_STYLE_PRESET_RULES}" PARENT_SCOPE)
 endfunction()
 
+# Reads the arguments of CALL, which is style_name() or style_preset_name(), and keeps
+# what they say in the property PREFIX_<kind>_<language>, which is ALL without LANGUAGE.
+function(_style_keep_name PREFIX CALL)
+    cmake_parse_arguments(PARSE_ARGV 2 ARG "" "PREFIX;SUFFIX;LANGUAGE" "")
+    list(LENGTH ARG_UNPARSED_ARGUMENTS COUNT)
+    list(JOIN ARG_UNPARSED_ARGUMENTS " " GIVEN)
+    set(CALL "${CALL}(${GIVEN})")
+    _policies_check_values("${CALL}")
+    if(COUNT LESS 2)
+        message(FATAL_ERROR "${CALL} needs a kind and a case")
+    endif()
+    list(POP_FRONT ARG_UNPARSED_ARGUMENTS KIND CASE)
+    if(NOT KIND IN_LIST _STYLE_KINDS)
+        list(JOIN _STYLE_KINDS " " KNOWN)
+        message(FATAL_ERROR "${CALL}: there is no such kind. There are: ${KNOWN}")
+    elseif(NOT CASE IN_LIST _STYLE_CASES)
+        list(JOIN _STYLE_CASES " " KNOWN)
+        message(FATAL_ERROR "${CALL}: there is no such case. There are: ${KNOWN}")
+    elseif(NOT "${ARG_UNPARSED_ARGUMENTS}" STREQUAL "")
+        list(JOIN ARG_UNPARSED_ARGUMENTS " " REST)
+        message(FATAL_ERROR "${CALL}: unknown arguments: ${REST}")
+    endif()
+    # These are written into clang-tidy's configuration.
+    foreach(KEY PREFIX SUFFIX)
+        if(NOT "${ARG_${KEY}}" MATCHES "^[A-Za-z0-9_]*$")
+            message(FATAL_ERROR "${CALL}: ${KEY} can only have letters, digits and _")
+        endif()
+    endforeach()
+    set(LANGUAGE ALL)
+    if(DEFINED ARG_LANGUAGE)
+        set(LANGUAGE "${ARG_LANGUAGE}")
+        if(NOT LANGUAGE IN_LIST _STYLE_LANGUAGES)
+            message(FATAL_ERROR "${CALL}: there is no language ${LANGUAGE}. There are: C and CXX")
+        endif()
+    endif()
+    get_property(IS_SET GLOBAL PROPERTY "${PREFIX}_${KIND}_${LANGUAGE}" SET)
+    if(IS_SET)
+        message(FATAL_ERROR "${CALL} has already been set")
+    endif()
+    # Not a list, as an affix can be empty.
+    set_property(GLOBAL PROPERTY "${PREFIX}_${KIND}_${LANGUAGE}"
+        "${CASE}|${ARG_PREFIX}|${ARG_SUFFIX}")
+endfunction()
+
+# One line of a preset file that says how a kind of name is written. It takes what
+# style_name() takes.
+function(style_preset_name)
+    if(NOT DEFINED _STYLE_PRESET_RULES)
+        message(FATAL_ERROR "style_preset_name(): this is only for preset files. Use style_name() in policies")
+    endif()
+    _style_keep_name(_STYLE_PRESET_NAME style_preset_name ${ARGV})
+endfunction()
+
+# style_name(<kind> <case> [PREFIX <text>] [SUFFIX <text>] [LANGUAGE <C|CXX>])
+#   <kind>  TYPE, CONCEPT, FUNCTION, VARIABLE, PARAMETER, MEMBER, PRIVATE_MEMBER (which
+#           includes protected ones), GLOBAL, STATIC, CONSTANT, ENUMERATOR, MACRO or
+#           NAMESPACE. A constant is constexpr, or const at file or namespace scope, or a
+#           static const member. A const local or parameter is a variable, and a const
+#           member that isn't static is a member
+#   <case>  lower_case, UPPER_CASE, camelBack or CamelCase
+#
+# How a kind of name is written, for both languages without LANGUAGE. It replaces what the
+# preset says about the kind, and PREFIX and SUFFIX with it, which a name then has to have.
+# The one with LANGUAGE holds over one without.
+#
+# A kind that neither this nor the preset says anything about follows another: PARAMETER,
+# MEMBER, GLOBAL and STATIC follow VARIABLE, and PRIVATE_MEMBER follows MEMBER. Any other
+# isn't checked.
+function(style_name)
+    if(NOT PROJECT_IS_TOP_LEVEL)
+        return()
+    endif()
+    list(JOIN ARGV " " GIVEN)
+    _policies_check_order(style "style_name(${GIVEN})")
+    _style_keep_name(_STYLE_NAME style_name ${ARGV})
+    _policies_start(style)
+endfunction()
+
 # style_preset(recommended)
 #
-# Sets the levels that are listed in style/presets/<name>_preset.cmake. A preset is wider
-# than GLOBAL, so any policy for the same rule replaces it, with BECAUSE if it is looser.
+# Sets the levels that are listed in style/presets/<name>_preset.cmake, and the ways of
+# writing names. A preset is wider than GLOBAL, so any policy for the same rule replaces
+# it, with BECAUSE if it is looser.
 function(style_preset NAME)
     _policies_preset(style "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/style/presets" "${NAME}"
         ${ARGN})
@@ -211,6 +304,185 @@ function(_style_find_language OUT_VAR PATH C_INCLUDES)
     endif()
 endfunction()
 
+# ---- Case styles -------------------------------------------------------------
+
+# Sets OUT_VAR to whether RULE_NAME can be WARN or FAIL in a file of LANGUAGE: if it is for
+# the language as a whole, or a narrower policy has it so.
+function(_style_wants_rule OUT_VAR RULE_NAME LANGUAGE)
+    _policies_get(style WHOLE "PRESET_${RULE_NAME}")
+    set(GLOBAL_LEVEL "")
+    set(LANGUAGE_LEVEL "")
+    set(NARROWER "")
+    _policies_get(style COUNT COUNT)
+    if(COUNT)
+        foreach(NUMBER RANGE 1 ${COUNT})
+            foreach(KEY SUBJECT SCOPE NAME LEVEL)
+                _policies_get(style ${KEY} "POLICY_${NUMBER}_${KEY}")
+            endforeach()
+            if(NOT "${SUBJECT}" STREQUAL "${RULE_NAME}")
+                continue()
+            elseif(SCOPE STREQUAL "GLOBAL")
+                set(GLOBAL_LEVEL "${LEVEL}")
+            elseif(NOT SCOPE STREQUAL "LANGUAGE")
+                list(APPEND NARROWER "${LEVEL}")
+            elseif(NAME STREQUAL LANGUAGE)
+                set(LANGUAGE_LEVEL "${LEVEL}")
+            endif()
+        endforeach()
+    endif()
+    foreach(LEVEL GLOBAL_LEVEL LANGUAGE_LEVEL)
+        if(NOT "${${LEVEL}}" STREQUAL "")
+            set(WHOLE "${${LEVEL}}")
+        endif()
+    endforeach()
+    set(${OUT_VAR} FALSE PARENT_SCOPE)
+    if("${WHOLE};${NARROWER}" MATCHES "WARN|FAIL")
+        set(${OUT_VAR} TRUE PARENT_SCOPE)
+    endif()
+endfunction()
+
+# Sets OUT_VAR to how KIND is written in LANGUAGE, as <case>|<prefix>|<suffix>, or to
+# nothing if it isn't checked.
+function(_style_find_name OUT_VAR KIND LANGUAGE)
+    # What a kind that nothing is said about follows.
+    set(FOLLOWS_PARAMETER VARIABLE)
+    set(FOLLOWS_MEMBER VARIABLE)
+    set(FOLLOWS_GLOBAL VARIABLE)
+    set(FOLLOWS_STATIC VARIABLE)
+    set(FOLLOWS_PRIVATE_MEMBER MEMBER)
+
+    set(${OUT_VAR} "" PARENT_SCOPE)
+    while(NOT "${KIND}" STREQUAL "")
+        foreach(PROPERTY _STYLE_NAME_${KIND}_${LANGUAGE} _STYLE_NAME_${KIND}_ALL
+                         _STYLE_PRESET_NAME_${KIND}_${LANGUAGE} _STYLE_PRESET_NAME_${KIND}_ALL)
+            get_property(NAME GLOBAL PROPERTY ${PROPERTY})
+            if(NOT "${NAME}" STREQUAL "")
+                set(${OUT_VAR} "${NAME}" PARENT_SCOPE)
+                return()
+            endif()
+        endforeach()
+        set(KIND "${FOLLOWS_${KIND}}")
+    endwhile()
+endfunction()
+
+# Writes the configuration with which clang-tidy checks the names of LANGUAGE to FILE, and
+# sets OUT_VAR to FILE, or to nothing if no kind is checked. DIRS are the directories of the
+# code, whose headers are the ones to check.
+function(_style_write_case_config OUT_VAR LANGUAGE FILE DIRS)
+    set(${OUT_VAR} "" PARENT_SCOPE)
+    # clang-tidy's names for each kind. It takes a name that has no option of its own from
+    # a wider one, so all that belong to another kind than their wider one are here.
+    set(TIDY_TYPE Class Struct Union Enum Typedef TypeAlias)
+    set(TIDY_CONCEPT Concept)
+    set(TIDY_FUNCTION Function Method)
+    set(TIDY_VARIABLE Variable LocalConstant)
+    set(TIDY_PARAMETER Parameter ConstantParameter)
+    set(TIDY_MEMBER Member)
+    set(TIDY_PRIVATE_MEMBER PrivateMember ProtectedMember)
+    set(TIDY_GLOBAL GlobalVariable)
+    # StaticConstant is a const local that is static.
+    set(TIDY_STATIC StaticVariable StaticConstant ClassMember)
+    # Not Constant or ConstantMember: with them, a const member that isn't static would be
+    # a constant rather than a member.
+    set(TIDY_CONSTANT ConstexprVariable GlobalConstant ClassConstant)
+    set(TIDY_ENUMERATOR EnumConstant)
+    set(TIDY_MACRO MacroDefinition)
+    set(TIDY_NAMESPACE Namespace)
+
+    # Names that the language or its library give a meaning, which code has to use as they
+    # are written.
+    set(TYPES
+        "value_type|size_type|difference_type|reference|const_reference|pointer|const_pointer"
+        "iterator|const_iterator|reverse_iterator|const_reverse_iterator|local_iterator"
+        "const_local_iterator|iterator_category|iterator_concept|element_type|key_type"
+        "mapped_type|key_compare|value_compare|key_equal|hasher|allocator_type|container_type"
+        "node_type|insert_return_type|char_type|traits_type|int_type|pos_type|off_type"
+        "state_type|result_type|first_type|second_type|mutex_type|time_point|type|rebind|other"
+        "is_transparent|is_always_equal|propagate_on_container_copy_assignment"
+        "propagate_on_container_move_assignment|propagate_on_container_swap|promise_type")
+    set(FUNCTIONS
+        "begin|end|cbegin|cend|rbegin|rend|crbegin|crend|size|ssize|max_size|length|empty|data"
+        "front|back|at|capacity|reserve|resize|shrink_to_fit|clear|swap|assign|insert|erase"
+        "emplace|emplace_hint|try_emplace|insert_or_assign|push|pop|top|push_back|pop_back"
+        "push_front|pop_front|emplace_back|emplace_front|find|count|contains|lower_bound"
+        "upper_bound|equal_range|key_comp|value_comp|key_eq|hash_function|bucket|bucket_count"
+        "bucket_size|max_bucket_count|load_factor|max_load_factor|rehash|c_str|get|value"
+        "has_value|value_or|reset|release|use_count|lock|unlock|try_lock|try_lock_for"
+        "try_lock_until|lock_shared|unlock_shared|try_lock_shared|try_lock_shared_for"
+        "try_lock_shared_until|what|allocate|deallocate|construct|destroy|get_allocator"
+        "select_on_container_copy_construction|get_return_object"
+        "get_return_object_on_allocation_failure|initial_suspend|final_suspend|return_void"
+        "return_value|unhandled_exception|await_ready|await_suspend|await_resume"
+        "await_transform|yield_value|LLVMFuzzerTestOneInput")
+    set(CONSTANTS "value|npos|digits|is_steady|is_always_lock_free")
+    foreach(LIST TYPES FUNCTIONS CONSTANTS)
+        string(REPLACE ";" "|" ${LIST} "${${LIST}}")
+    endforeach()
+
+    set(OPTIONS "  readability-identifier-naming.GetConfigPerFile: false\n")
+    set(IS_CHECKED FALSE)
+    foreach(KIND IN LISTS _STYLE_KINDS)
+        _style_find_name(NAME ${KIND} ${LANGUAGE})
+        # An option that says nothing would be taken from a wider one.
+        set(CASE aNy_CasE)
+        set(PREFIX "")
+        set(SUFFIX "")
+        if("${NAME}" MATCHES "^([^|]*)\\|([^|]*)\\|([^|]*)$")
+            set(CASE "${CMAKE_MATCH_1}")
+            set(PREFIX "${CMAKE_MATCH_2}")
+            set(SUFFIX "${CMAKE_MATCH_3}")
+            set(IS_CHECKED TRUE)
+        endif()
+        set(IGNORED "")
+        if(KIND STREQUAL "TYPE")
+            set(IGNORED "${TYPES}")
+        elseif(KIND STREQUAL "FUNCTION")
+            set(IGNORED "${FUNCTIONS}")
+        elseif(KIND STREQUAL "CONSTANT")
+            set(IGNORED "${CONSTANTS}")
+        elseif(KIND STREQUAL "MACRO")
+            set(IGNORED "_.*")
+        endif()
+        foreach(OPTION IN LISTS TIDY_${KIND})
+            set(OPTION "readability-identifier-naming.${OPTION}")
+            string(APPEND OPTIONS "  ${OPTION}Case: ${CASE}\n")
+            if(NOT "${PREFIX}" STREQUAL "")
+                string(APPEND OPTIONS "  ${OPTION}Prefix: '${PREFIX}'\n")
+            endif()
+            if(NOT "${SUFFIX}" STREQUAL "")
+                string(APPEND OPTIONS "  ${OPTION}Suffix: '${SUFFIX}'\n")
+            endif()
+            if(NOT "${IGNORED}" STREQUAL "")
+                # clang-tidy looks for it anywhere in the name.
+                string(APPEND OPTIONS "  ${OPTION}IgnoredRegexp: '^(${IGNORED})$'\n")
+            endif()
+        endforeach()
+    endforeach()
+    if(NOT IS_CHECKED)
+        return()
+    endif()
+
+    # Only the project's headers, as a dependency's can have thousands of names.
+    set(PLACES)
+    foreach(DIR IN LISTS DIRS)
+        set(PLACE "${PROJECT_SOURCE_DIR}/")
+        if(NOT DIR STREQUAL ".")
+            string(APPEND PLACE "${DIR}/")
+        endif()
+        string(REGEX REPLACE "([][+.*()^$?|{}\\\\])" "\\\\\\1" PLACE "${PLACE}")
+        list(APPEND PLACES "${PLACE}")
+    endforeach()
+    list(JOIN PLACES "|" PLACES)
+    string(REPLACE "'" "''" PLACES "${PLACES}")
+
+    string(CONCAT TEXT "Checks: '-*,readability-identifier-naming'\n"
+        "HeaderFilterRegex: '^(${PLACES})'\n"
+        "CheckOptions:\n"
+        "${OPTIONS}")
+    file(CONFIGURE OUTPUT "${FILE}" CONTENT "@TEXT@" @ONLY)
+    set(${OUT_VAR} "${FILE}" PARENT_SCOPE)
+endfunction()
+
 # ---- For the report ----------------------------------------------------------
 
 # Writes what _style_find_level() and _style_find_language() read to the file that the
@@ -223,7 +495,7 @@ function(_style_write_settings)
     endif()
 
     set(PROPERTIES _STYLE_PATTERNS _STYLE_COUNT _STYLE_C_HEADERS _STYLE_ONLY_C
-        _ARCH_SUBSYSTEMS _ARCH_GROUPS)
+        _STYLE_CASE_DIRS _STYLE_TEST_DIRS _ARCH_SUBSYSTEMS _ARCH_GROUPS)
     foreach(RULE_NAME IN LISTS _STYLE_RULES)
         list(APPEND PROPERTIES _STYLE_PRESET_${RULE_NAME})
     endforeach()
