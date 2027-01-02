@@ -6,7 +6,7 @@
 # usage: test/test_style.sh [<part of a case's name>]
 #
 # Runs every case with Ninja and with Makefiles, several at the same time. It needs
-# clang-format, clang-tidy and Cppcheck.
+# clang-format, clang-tidy, Cppcheck and Go.
 set -uo pipefail
 
 test_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -17,6 +17,12 @@ only=${1:-}
 # Many cases run at the same time.
 export CMAKEITSO_JOBS=2
 
+# Most cases turn rules on that need the style checker. It is built once, for all of them.
+(cd "$test_dir/../style/checker" && CGO_ENABLED=0 go build -buildvcs=false -o "$work/checker" .) ||
+    exit 1
+# What configuring is given. A change can empty it, to have the checker built.
+checker="-DSTYLE_CHECKER_EXECUTABLE='$work/checker'"
+
 # A change can replace it, to run a check. It ends as the check does: pass without
 # findings, findings with some, and stuck if the check couldn't finish.
 run_check() { :; }
@@ -25,7 +31,7 @@ afterwards() { :; }
 run_steps() {
     [[ -e cmake ]] || ln -s "${test_dir%/*}" cmake
     know_compilers build/sanitized
-    if ! eval "cmake -G '$generator' -S . -B build $args"; then
+    if ! eval "cmake -G '$generator' -S . -B build $checker $args"; then
         result=configure
         return
     fi
@@ -231,6 +237,63 @@ levels "the stricter of two groups" \
      'style_policy(GROUP sound NOUN_NAME WARN)'" \
     '"NOUN_NAME C wire/src/wire.c"' \
     "NOUN_NAME C wire/src/wire.c is FAIL, by [GROUP portable] []"
+
+# ---- The checker -------------------------------------------------------------
+
+own='checker='
+program=build/_deps/style-checker/style-checker
+# Each ends with findings if it isn't so.
+splits="run_check() { [[ \$(echo userIDs | $program split) == 'user ids' ]]; }"
+unbuilt='run_check() { [[ ! -e build/_deps/style-checker ]]; }'
+no_go=-DSTYLE_GO_EXECUTABLE=/no/go
+
+check "the checker: built for the preset" pass "" "$own && $splits"
+check "the checker: built for one naming rule" pass "" \
+    "$own && policies 'style_policy(GLOBAL NOUN_NAME WARN)' && $splits"
+check "the checker: built for a comment rule in some files" pass "" \
+    "$own && policies 'style_policy(PATHS src/* MISSING_COMMENT FAIL)' && $splits"
+check "the checker: not built for case styles and formatting" pass "$no_go" \
+    "$own && policies 'style_policy(GLOBAL CASE_STYLE WARN)' 'style_policy(GLOBAL FORMAT FAIL)' &&
+        $unbuilt"
+all_off() {
+    local rule
+    for rule in BOOL_NAME QUERY_NAME ACCESSOR_NAME VERB_FIRST CONVERSION_NAME NOUN_NAME \
+        PLURAL_NAME ENUM_NAME TEMPLATE_PARAMETER_NAME SINGLE_LETTER UNKNOWN_WORD \
+        MISSING_COMMENT INCOMPLETE_COMMENT COMMENT_FORM IMPLEMENTATION_COMMENT \
+        SCENARIO_COMMENT; do
+        last style_policies.cmake "style_policy(GLOBAL $rule OFF BECAUSE \"o\")"
+    done
+}
+check "the checker: not built with every naming and comment rule OFF" pass "$no_go" \
+    "$own && all_off && $unbuilt"
+check "the checker: not built with the policies turned off" pass "$no_go -DSTYLE_ENFORCE=OFF" \
+    "$own && $unbuilt"
+check "the checker: one that is named, so no Go" pass "$no_go" "$unbuilt"
+check "the checker: a named one that isn't there" configure \
+    "-DSTYLE_CHECKER_EXECUTABLE=/no/checker" "$own" \
+    "STYLE_CHECKER_EXECUTABLE is /no/checker, and there is no such file"
+check "the checker: no Go" configure "$no_go" "$own" \
+    "need Go" "-DSTYLE_CHECKER_EXECUTABLE=<path>"
+check "the checker: a build that fails" configure \
+    "-DSTYLE_GO_EXECUTABLE=$(type -P false)" "$own" "Building the style checker with"
+check "the checker: built for this machine, whatever the Go settings" pass "" \
+    "$own && printf 'go 1.22\n' > go.work &&
+        export GOWORK=\"\$PWD/go.work\" GOFLAGS=-n GOOS=windows && $splits"
+# A copy of CMakeItSo, so that the case can change the checker's source.
+copied='mkdir cmake &&
+    cp -r "${test_dir%/*}"/{*.cmake,architecture,behaviour,check,common,hooks,staticAnalysis,style} cmake'
+newer='run_check() {
+    local source=cmake/style/checker files
+    files=$(ls -R $source)
+    touch before && cmake -S . -B build && [[ ! '$program' -nt before ]] &&
+    replace $source/main.go "usage: style-checker" "usage: newer style-checker" &&
+        cmake --build build --target kit &&
+        # It exits with 2 where it prints how it is used.
+        [[ $('$program' 2>&1) == *"usage: newer"* ]] &&
+        [[ $(ls -R $source) == "$files" ]]
+}'
+check "the checker: replaced only when its source changes, where nothing is written" pass "" \
+    "$own && $copied && $newer"
 
 # ---- Formatting --------------------------------------------------------------
 

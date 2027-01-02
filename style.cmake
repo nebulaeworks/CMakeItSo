@@ -17,6 +17,10 @@
 # project count. -DSTYLE_ENFORCE=OFF turns them off. Of the rules, only FORMAT and
 # CASE_STYLE are checked so far: the others have levels, but nothing that finds them.
 #
+# The rules for names and comments, all but CASE_STYLE and FORMAT, have a checker of their
+# own, in style/checker/. Where one of them is above OFF, configuring builds it, which
+# needs Go. -DSTYLE_CHECKER_EXECUTABLE=<path> names a built one to use instead.
+#
 # style_preset() sets the levels and the ways of writing names that are listed in
 # style/presets/<name>_preset.cmake. Without a preset, everything is OFF that the project
 # doesn't set, but formatting.
@@ -47,6 +51,7 @@ endif()
 option(STYLE_ENFORCE "Enforce the project's style policies" ON)
 
 include("${CMAKE_CURRENT_LIST_DIR}/common/policies.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/style/checker.cmake")
 
 set(_STYLE_RULES BOOL_NAME QUERY_NAME ACCESSOR_NAME VERB_FIRST CONVERSION_NAME NOUN_NAME
     PLURAL_NAME ENUM_NAME TEMPLATE_PARAMETER_NAME SINGLE_LETTER UNKNOWN_WORD CASE_STYLE
@@ -569,4 +574,17 @@ function(_style_finish)
         _policies_check_all(style)
     endforeach()
     _style_write_settings()
+
+    # Every rule but these two is about a name or a comment, which the checker reads.
+    set(CHECKER_RULES ${_STYLE_RULES})
+    list(REMOVE_ITEM CHECKER_RULES CASE_STYLE FORMAT)
+    foreach(RULE_NAME IN LISTS CHECKER_RULES)
+        foreach(LANGUAGE IN LISTS _STYLE_LANGUAGES)
+            _style_wants_rule(WANTED ${RULE_NAME} ${LANGUAGE})
+            if(WANTED)
+                _style_checker()
+                return()
+            endif()
+        endforeach()
+    endforeach()
 endfunction()
