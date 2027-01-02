@@ -268,7 +268,15 @@ all_off() {
     done
 }
 check "the checker: not built with every naming and comment rule OFF" pass "$no_go" \
-    "$own && all_off && $unbuilt"
+    "$own && all_off && last style_policies.cmake 'style_policy(GLOBAL CASE_STYLE OFF BECAUSE \"o\")' &&
+        $unbuilt"
+# That a namespace is one word is the checker's part of the case styles.
+check "the checker: built for case styles where a namespace is in small letters" pass "" \
+    "$own && policies 'style_name(NAMESPACE lower_case)' 'style_policy(GLOBAL CASE_STYLE WARN)' &&
+        $splits"
+check "the checker: not built where a namespace is written another way" pass "$no_go" \
+    "$own && policies 'style_name(NAMESPACE CamelCase)' 'style_policy(GLOBAL CASE_STYLE WARN)' &&
+        $unbuilt"
 check "the checker: not built with the policies turned off" pass "$no_go -DSTYLE_ENFORCE=OFF" \
     "$own && $unbuilt"
 check "the checker: one that is named, so no Go" pass "$no_go" "$unbuilt"
@@ -356,10 +364,13 @@ check "words: a downloaded file that is another one" configure \
     "-DSTYLE_TAGGER_URL=file://'$tagger'" "words=" "file DOWNLOAD HASH mismatch"
 check "words: a download that fails" configure "$nowhere" "words=" \
     "name a copy with -DSTYLE_TAGGER_FILE=<path>" "file DOWNLOAD cannot compute hash"
-check "words: not needed by the comment rules, or by those about letters and endings" pass \
+check "words: not needed by the comment rules, or by that about template parameters" pass \
     "$nowhere" "words= && policies 'style_policy(GLOBAL MISSING_COMMENT WARN)' \
-        'style_policy(GLOBAL SINGLE_LETTER WARN)' \
         'style_policy(GLOBAL TEMPLATE_PARAMETER_NAME WARN)' && $unindexed"
+# A letter with a number may be a word, such as u8.
+check "words: needed for single letters" configure "$nowhere" \
+    "words= && policies 'style_policy(GLOBAL SINGLE_LETTER WARN)'" \
+    "file DOWNLOAD cannot compute hash"
 check "words: needed by one rule for some files" configure "$nowhere" \
     "words= && policies 'style_policy(PATHS src/* UNKNOWN_WORD WARN)'" \
     "file DOWNLOAD cannot compute hash"
@@ -525,9 +536,11 @@ check "only names, without add_static_analysis()" configure "" \
 
 # ---- Case styles -------------------------------------------------------------
 
-# The code that these add isn't formatted.
+# The code that these add isn't formatted, and its names are only there for their case.
 no_format="'style_policy(GLOBAL FORMAT OFF BECAUSE \"f\")'"
-cased="policies $preset $no_format"
+no_words="'style_policy(GLOBAL UNKNOWN_WORD OFF BECAUSE \"u\")'"
+no_letters="'style_policy(GLOBAL SINGLE_LETTER OFF BECAUSE \"s\")'"
+cased="policies $preset $no_format $no_words $no_letters"
 # Names of several kinds, written wrongly.
 wrong_c() {
     cat >> src/scale.c <<'EOF'
@@ -718,6 +731,95 @@ full "an accepted name" pass \
 full "an accepted name that is gone" findings "$cased && $kept" \
     "conf/style_accepted.txt:1: this entry no longer matches anything"
 
+# ---- Names -------------------------------------------------------------------
+
+# Each adds lines to a file, laid out as clang-format has them.
+add_c() { printf '%s\n' "$@" >> src/scale.c; }
+add_cxx() { printf '%s\n' "$@" >> src/label.cpp; }
+unknown_c() { add_c "/** */" "int frobValue(void) { return 0; }"; }
+unknown_cxx() { add_cxx "/** */" "int frobUnit() { return 0; }"; }
+unknown_test() { printf '%s\n' "int frobScale() { return 0; }" >> test/kit_test.cpp; }
+named="policies $preset $no_format"
+frob="'frob' in frobValue is not a known word"
+
+quick "an unknown word" findings "unknown_c" \
+    "src/scale.c:13: warning: $frob: write a whole word, or add it to style_words.txt [unknown-word]" \
+    "Why: a word that no list has" "Instead: Write a whole word, or add a line <word> <kind>" \
+    "unknown-word | src/scale.c | <why it is right here> | int frobValue(void) { return 0; }" \
+    "1 finding."
+full "an unknown word in a test" findings "unknown_test" "'frob' in frobScale" "1 finding."
+quick "an unknown word in a test" findings "unknown_test" "test/kit_test.cpp:" "'frob' in frobScale"
+# The report runs again after the word is added.
+added='run_check() { ! cmake/check quick --all &&
+    printf "frob noun\n" > conf/style_words.txt && cmake/check quick --all; }'
+check "an unknown word that the project adds" pass "" "$added && unknown_c" "No findings"
+quick "a word in several files is one finding" findings \
+    "unknown_c && unknown_cxx && unknown_test" \
+    "src/scale.c:13: warning: $frob" "(also in src/label.cpp, test/kit_test.cpp) [unknown-word]" \
+    "!frobUnit" "1 finding."
+quick "a word at FAIL in one file" findings \
+    "$named 'style_policy(PATHS src/label.cpp UNKNOWN_WORD FAIL)' && unknown_c && unknown_cxx" \
+    "error: 'frob' in frobUnit is not a known word" "(also in src/scale.c)" "1 finding."
+quick "a word accepted in one file" findings \
+    "unknown_c && unknown_cxx &&
+        accept 'unknown-word | src/scale.c | generated | int frobValue(void) { return 0; }' &&
+        $show_report" \
+    "'frob' in frobUnit" "!(also in" "1 finding." "Accepted, as conf/style_accepted.txt says:"
+full "a word accepted in every file" pass \
+    "unknown_c && unknown_cxx &&
+        accept 'UNKNOWN_WORD | src/scale.c | generated | int frobValue(void) { return 0; }' &&
+        accept 'unknown-word | src/label.cpp | generated | int frobUnit() { return 0; }'" \
+    "No findings"
+full "an accepted word that is gone" findings \
+    "accept 'unknown-word | src/scale.c | generated | int frobValue(void) { return 0; }'" \
+    "conf/style_accepted.txt:1: this entry no longer matches anything"
+quick "unknown words at OFF for some files" findings \
+    "$named 'style_policy(PATHS src/scale.c UNKNOWN_WORD OFF BECAUSE \"p\")' &&
+        unknown_c && unknown_cxx" \
+    "src/label.cpp:" "'frob' in frobUnit" "!frobValue" "!(also in" "1 finding."
+
+letters='add_c "/** */" "int unitValue(int v) {" "    for (int i = 0; i < v; ++i) {}" \
+    "    return v;" "}"'
+quick "a single letter, but not that of a counter" findings "$named && $letters" \
+    "src/scale.c:13: warning: 'v' is a single letter: write what it is [single-letter]" \
+    "!'i'" "1 finding."
+quick "single letters at OFF" pass \
+    "$named 'style_policy(GLOBAL SINGLE_LETTER OFF BECAUSE \"o\")' && $letters" "No findings"
+# u8 is a word, and the M of a macro is what the preset has it end in.
+short='add_c "#define SCALE_UNIT_M(value) (value)" "typedef int scale_value_t;" &&
+    printf "%s\n" "typedef int unit_value_t;" >> include/kit/scale.h'
+quick "what isn't a single letter" pass "$named && $short" "No findings"
+quick "a letter that a C++ alias ends in" findings \
+    "$named && add_cxx 'using ScaleValue_t = int;'" \
+    "'t' in ScaleValue_t is a single letter" "invalid case style for type alias" "2 findings."
+# The check of the names runs again when how they are written changes, also with Makefiles.
+restyled='run_check() { cmake/check quick --all &&
+    last style_policies.cmake "style_name(MACRO UPPER_CASE)" && cmake/check quick --all; }'
+check "a name again after its style changes" findings "" "$restyled && $named && $short" \
+    "'m' in SCALE_UNIT_M is a single letter"
+
+quick "a namespace of two words" findings \
+    "$named && add_cxx 'namespace scale_unit {}'" \
+    "warning: namespace scale_unit is more than one word: name it with one [case-style]" \
+    "Seen by: style-checker" "1 finding."
+quick "a namespace of two words that isn't in small letters either" findings \
+    "$named && add_cxx 'namespace scaleUnit {}'" \
+    "Seen by: readability-identifier-naming, style-checker" "1 finding."
+quick "a namespace where it is written another way" pass \
+    "$named 'style_name(NAMESPACE camelBack)' && add_cxx 'namespace scaleUnit {}'" "No findings"
+
+# Comment rules alone need no ctags.
+no_ctags=-DCTAGS_EXECUTABLE=/no/ctags
+check "names: no ctags" configure "$no_ctags" "true" "need Universal Ctags" "CTAGS_EXECUTABLE"
+check "names: another ctags" configure "-DCTAGS_EXECUTABLE=$(type -P true)" "true" \
+    "need Universal Ctags"
+check "names: no ctags needed without rules for names" pass "$no_ctags" \
+    "policies 'style_policy(GLOBAL MISSING_COMMENT WARN)'"
+quick "a checker that fails" findings \
+    "policies 'style_name(NAMESPACE lower_case)' 'style_policy(GLOBAL CASE_STYLE WARN)' &&
+        checker=-DSTYLE_CHECKER_EXECUTABLE=$(type -P false)" \
+    "error: names failed (" "and 1) [tool-failed]"
+
 # ---- With behaviour policies too ---------------------------------------------
 
 both='printf "%s\n" "HeaderFilterRegex: /(include|src|test)/" > conf/clang-tidy &&
@@ -783,5 +885,9 @@ check "a commit: a new reason" pass "" \
         accept 'format | src/scale.c | generated | *' &&
         git add src/scale.c conf/style_accepted.txt && $staged_check" \
     "This commit adds reasons to conf/style_accepted.txt: format | src/scale.c | generated | *"
+# The finding is at the first file, and stops a commit that stages only the second.
+check "a commit: a word that a file that isn't staged has too" findings "" \
+    "$named && $committed && unknown_c && unknown_cxx && git add src/label.cpp && $staged_check" \
+    "src/scale.c:13: warning: $frob" "(also in src/label.cpp)" "!these only stop the push"
 
 finish

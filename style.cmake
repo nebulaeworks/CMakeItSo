@@ -14,12 +14,15 @@
 #       BECAUSE "tests say it themselves")
 #
 # Include the policies before add_static_analysis(). Only the policies of the top-level
-# project count. -DSTYLE_ENFORCE=OFF turns them off. Of the rules, only FORMAT and
-# CASE_STYLE are checked so far: the others have levels, but nothing that finds them.
+# project count. -DSTYLE_ENFORCE=OFF turns them off. Of the rules, only FORMAT,
+# CASE_STYLE, SINGLE_LETTER and UNKNOWN_WORD are checked so far: the others have levels,
+# but nothing that finds them.
 #
-# The rules for names and comments, all but CASE_STYLE and FORMAT, have a checker of their
-# own, in style/checker/. Where one of them is above OFF, configuring builds it, which
-# needs Go. -DSTYLE_CHECKER_EXECUTABLE=<path> names a built one to use instead.
+# The rules for names and comments, all but FORMAT, have a checker of their own, in
+# style/checker/. Where one of them is above OFF, configuring builds it, which needs Go.
+# -DSTYLE_CHECKER_EXECUTABLE=<path> names a built one to use instead. CASE_STYLE needs it
+# too where a C++ namespace is written in lower_case, as it then has to be one word.
+# Universal Ctags lists the names for it, and configuring stops without it.
 #
 # The rules for names also need words. Where one of them is above OFF, configuring
 # downloads the word file of LanguageTool's English tagger and indexes it, with
@@ -106,7 +109,7 @@ _style_text(SINGLE_LETTER
     "Write what it is, and keep i, j and k for the counter of a for loop")
 _style_text(UNKNOWN_WORD
     "a word that no list has may be misspelt, or mean nothing to a reader"
-    "Write the whole word, or add it to style_words.txt")
+    "Write a whole word, or add a line <word> <kind> to style_words.txt in the configuration directory, or to CMakeItSo's style/words/ for every project")
 _style_text(CASE_STYLE
     "the case of a name tells what kind of thing it is"
     "Write it in the case that is configured for its kind")
@@ -499,6 +502,140 @@ function(_style_write_case_config OUT_VAR LANGUAGE FILE DIRS)
     set(${OUT_VAR} "${FILE}" PARENT_SCOPE)
 endfunction()
 
+# ---- Names -------------------------------------------------------------------
+
+# Sets OUT_VAR to Universal Ctags, which lists the names of a file, and stops if it isn't
+# there or can't write JSON.
+function(_style_find_ctags OUT_VAR)
+    find_program(CTAGS_EXECUTABLE NAMES universal-ctags uctags ctags)
+    mark_as_advanced(CTAGS_EXECUTABLE)
+    set(FEATURES "")
+    if(CTAGS_EXECUTABLE)
+        # There are other programs called ctags, which have no such list.
+        execute_process(COMMAND "${CTAGS_EXECUTABLE}" --list-features
+            OUTPUT_VARIABLE FEATURES ERROR_QUIET)
+    endif()
+    if(NOT FEATURES MATCHES "(^|\n)json[ \t\n]")
+        message(FATAL_ERROR "The style rules for names need Universal Ctags with JSON output, "
+            "and it wasn't found. Install it, set CTAGS_EXECUTABLE to it, or turn those rules "
+            "OFF.")
+    endif()
+    set(${OUT_VAR} "${CTAGS_EXECUTABLE}" PARENT_SCOPE)
+endfunction()
+
+# Writes to FILE what the checker has to know about how names of LANGUAGES, C, CXX or
+# both, are written. The file only changes if that does.
+function(_style_write_name_settings FILE LANGUAGES)
+    # The checker's groups of names, and the kinds of style_name() that ctags can't tell
+    # apart within each.
+    set(GROUP_type TYPE)
+    set(GROUP_function FUNCTION)
+    set(GROUP_variable VARIABLE GLOBAL STATIC CONSTANT)
+    set(GROUP_parameter PARAMETER)
+    set(GROUP_member MEMBER PRIVATE_MEMBER STATIC CONSTANT)
+    set(GROUP_enumerator ENUMERATOR)
+    set(GROUP_macro MACRO)
+    set(GROUP_namespace NAMESPACE)
+
+    set(LINES)
+    foreach(LANGUAGE IN LISTS LANGUAGES)
+        foreach(GROUP type function variable parameter member enumerator macro namespace)
+            foreach(KIND IN LISTS GROUP_${GROUP})
+                _style_find_name(NAME ${KIND} ${LANGUAGE})
+                if("${NAME}" MATCHES "^[^|]*\\|([^|]*)\\|([^|]*)$")
+                    set(PREFIX "${CMAKE_MATCH_1}")
+                    set(SUFFIX "${CMAKE_MATCH_2}")
+                    if(NOT "${PREFIX}" STREQUAL "")
+                        list(APPEND LINES "prefix ${GROUP} ${PREFIX}")
+                    endif()
+                    if(NOT "${SUFFIX}" STREQUAL "")
+                        list(APPEND LINES "suffix ${GROUP} ${SUFFIX}")
+                    endif()
+                endif()
+            endforeach()
+        endforeach()
+    endforeach()
+    # A namespace in small letters is one word, as _ would join two in a way that no other
+    # kind of name in such a project does.
+    _style_find_name(NAME NAMESPACE CXX)
+    if("CXX" IN_LIST LANGUAGES AND "${NAME}" MATCHES "^lower_case\\|")
+        list(APPEND LINES "namespace-one-word")
+    endif()
+    list(REMOVE_DUPLICATES LINES)
+    list(JOIN LINES "\n" TEXT)
+    file(CONFIGURE OUTPUT "${FILE}" CONTENT "@TEXT@\n" @ONLY)
+endfunction()
+
+# Gets what the rules for names and comments need, for add_static_analysis(), which has
+# all of the policies before it: the checker where such a rule is on, and the words where
+# one looks them up. Sets STYLE_CHECKS_NAMES in the caller to whether the names of each
+# file are to be checked, and if they are, STYLE_CTAGS, STYLE_CHECKER, STYLE_WORDS, which
+# is empty where no rule looks words up, and STYLE_NAME_SETTINGS_<C|CXX|H> to the files in
+# DIR that say how names of that language are written, H being a .h header.
+function(_style_prepare_names DIR)
+    # Every rule but these two is about a name or a comment, which the checker reads.
+    set(CHECKER_RULES ${_STYLE_RULES})
+    list(REMOVE_ITEM CHECKER_RULES CASE_STYLE FORMAT)
+    # Those that look words up.
+    set(WORD_RULES BOOL_NAME QUERY_NAME ACCESSOR_NAME VERB_FIRST CONVERSION_NAME NOUN_NAME
+        PLURAL_NAME ENUM_NAME SINGLE_LETTER UNKNOWN_WORD)
+    # Those that the checker has so far.
+    set(CHECKED_RULES SINGLE_LETTER UNKNOWN_WORD)
+    set(NEEDS_CHECKER FALSE)
+    set(NEEDS_WORDS FALSE)
+    set(CHECKS_NAMES FALSE)
+    foreach(RULE_NAME IN LISTS CHECKER_RULES)
+        foreach(LANGUAGE IN LISTS _STYLE_LANGUAGES)
+            _style_wants_rule(WANTED ${RULE_NAME} ${LANGUAGE})
+            if(WANTED)
+                set(NEEDS_CHECKER TRUE)
+                if(RULE_NAME IN_LIST WORD_RULES)
+                    set(NEEDS_WORDS TRUE)
+                endif()
+                if(RULE_NAME IN_LIST CHECKED_RULES)
+                    set(CHECKS_NAMES TRUE)
+                endif()
+            endif()
+        endforeach()
+    endforeach()
+    # clang-tidy checks the case styles, but can't say that a namespace is one word.
+    _style_wants_rule(WANTED CASE_STYLE CXX)
+    _style_find_name(NAME NAMESPACE CXX)
+    if(WANTED AND "${NAME}" MATCHES "^lower_case\\|")
+        set(NEEDS_CHECKER TRUE)
+        set(CHECKS_NAMES TRUE)
+    endif()
+
+    set(STYLE_CHECKS_NAMES ${CHECKS_NAMES} PARENT_SCOPE)
+    if(CHECKS_NAMES)
+        _style_find_ctags(CTAGS)
+        set(STYLE_CTAGS "${CTAGS}" PARENT_SCOPE)
+    endif()
+    if(NEEDS_CHECKER)
+        _style_checker()
+    endif()
+    if(NEEDS_WORDS)
+        _style_words()
+    endif()
+    if(NOT CHECKS_NAMES)
+        return()
+    endif()
+
+    get_property(CHECKER GLOBAL PROPERTY _STYLE_CHECKER)
+    get_property(WORDS GLOBAL PROPERTY _STYLE_WORD_INDEX)
+    set(STYLE_CHECKER "${CHECKER}" PARENT_SCOPE)
+    set(STYLE_WORDS "${WORDS}" PARENT_SCOPE)
+    # Which of the two a .h header is, is only known once it has been compiled.
+    set(LANGUAGES_C C)
+    set(LANGUAGES_CXX CXX)
+    set(LANGUAGES_H C CXX)
+    foreach(LANGUAGE C CXX H)
+        string(TOLOWER "names-${LANGUAGE}.txt" NAME)
+        _style_write_name_settings("${DIR}/${NAME}" "${LANGUAGES_${LANGUAGE}}")
+        set(STYLE_NAME_SETTINGS_${LANGUAGE} "${DIR}/${NAME}" PARENT_SCOPE)
+    endforeach()
+endfunction()
+
 # ---- For the report ----------------------------------------------------------
 
 # Writes what _style_find_level() and _style_find_language() read to the file that the
@@ -585,30 +722,4 @@ function(_style_finish)
         _policies_check_all(style)
     endforeach()
     _style_write_settings()
-
-    # Every rule but these two is about a name or a comment, which the checker reads.
-    set(CHECKER_RULES ${_STYLE_RULES})
-    list(REMOVE_ITEM CHECKER_RULES CASE_STYLE FORMAT)
-    # Those that look words up.
-    set(WORD_RULES BOOL_NAME QUERY_NAME ACCESSOR_NAME VERB_FIRST CONVERSION_NAME NOUN_NAME
-        PLURAL_NAME ENUM_NAME UNKNOWN_WORD)
-    set(NEEDS_CHECKER FALSE)
-    set(NEEDS_WORDS FALSE)
-    foreach(RULE_NAME IN LISTS CHECKER_RULES)
-        foreach(LANGUAGE IN LISTS _STYLE_LANGUAGES)
-            _style_wants_rule(WANTED ${RULE_NAME} ${LANGUAGE})
-            if(WANTED)
-                set(NEEDS_CHECKER TRUE)
-                if(RULE_NAME IN_LIST WORD_RULES)
-                    set(NEEDS_WORDS TRUE)
-                endif()
-            endif()
-        endforeach()
-    endforeach()
-    if(NEEDS_CHECKER)
-        _style_checker()
-    endif()
-    if(NEEDS_WORDS)
-        _style_words()
-    endif()
 endfunction()

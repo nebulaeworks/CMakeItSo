@@ -1,9 +1,17 @@
 // Command style-checker checks how the names and comments of a project's code read. CMake
-// builds it where a style rule needs it: see ../checker.cmake. So far it splits names into
-// words, and prepares the index of the words that it will look them up in:
+// builds it where a style rule needs it: see ../checker.cmake. It checks the names of one
+// file of code, splits names into words, and prepares the index of the words that it looks
+// them up in:
 //
+//	style-checker check --file FILE --language C|CXX|H --tags FILE --settings FILE [--words FILE]
 //	style-checker split [--prefix P]... [--suffix S]... [--module-prefix M]...
 //	style-checker index --tagger FILE [--words FILE]... [--project-words FILE] --output FILE
+//
+// For check, --tags is what Universal Ctags lists for the file, as JSON, or - for standard
+// input, --settings says how the project writes names of the language, and --words is the
+// index. H is the language of a .h header that may be C or C++. Each finding is printed as
+// <file>:<line>: warning: <text> [<rule>]. It has no level: the report gives it one.
+// Without --words, the rules that look words up aren't checked.
 //
 // For split, each line of standard input is a name, which may be preceded by its kind,
 // template-parameter or c-type-alias, and a tab. The words of each name are printed on a
@@ -20,17 +28,22 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
+	"github.com/nebulaeworks/CMakeItSo/style/checker/rules"
 	"github.com/nebulaeworks/CMakeItSo/style/checker/split"
+	"github.com/nebulaeworks/CMakeItSo/style/checker/tags"
 	"github.com/nebulaeworks/CMakeItSo/style/checker/words"
 )
 
 const (
+	checkUsage = "style-checker check --file FILE --language C|CXX|H --tags FILE " +
+		"--settings FILE [--words FILE]"
 	splitUsage = "style-checker split [--prefix P]... [--suffix S]... [--module-prefix M]..."
 	indexUsage = "style-checker index --tagger FILE [--words FILE]... " +
 		"[--project-words FILE] --output FILE"
-	usage = "usage: " + splitUsage + "\n       " + indexUsage
+	usage = "usage: " + checkUsage + "\n       " + splitUsage + "\n       " + indexUsage
 )
 
 var kinds = map[string]split.Kind{
@@ -56,6 +69,8 @@ func main() {
 func run(arguments []string, input io.Reader, output, errors io.Writer) int {
 	var err error
 	switch {
+	case len(arguments) > 0 && arguments[0] == "check":
+		err = checkNames(arguments[1:], input, output)
 	case len(arguments) > 0 && arguments[0] == "split":
 		err = splitNames(arguments[1:], input, output)
 	case len(arguments) > 0 && arguments[0] == "index":
@@ -81,6 +96,63 @@ func parse(flags *flag.FlagSet, arguments []string) error {
 		return fmt.Errorf("unknown argument %q\n%s", flags.Arg(0), usage)
 	}
 	return nil
+}
+
+// checkNames prints the findings about the names of one file.
+func checkNames(arguments []string, input io.Reader, output io.Writer) error {
+	flags := flag.NewFlagSet("check", flag.ContinueOnError)
+	file := flags.String("file", "", "the file that is checked")
+	language := flags.String("language", "", "its language")
+	tagged := flags.String("tags", "", "what ctags lists for it")
+	set := flags.String("settings", "", "how names of the language are written")
+	index := flags.String("words", "", "the index of the words")
+	if err := parse(flags, arguments); err != nil {
+		return err
+	}
+	if *file == "" || *tagged == "" || *set == "" {
+		return fmt.Errorf("--file, --tags and --settings are needed\n%s", usage)
+	}
+	languages := []rules.Language{rules.C, rules.CXX, rules.Header}
+	if !slices.Contains(languages, rules.Language(*language)) {
+		return fmt.Errorf("--language has to be C, CXX or H\n%s", usage)
+	}
+
+	settingsFile, err := os.Open(*set)
+	if err != nil {
+		return err
+	}
+	defer settingsFile.Close()
+	settings, err := rules.ReadSettings(*set, settingsFile)
+	if err != nil {
+		return err
+	}
+	var known func(string) bool
+	if *index != "" {
+		opened, err := words.Open(*index)
+		if err != nil {
+			return err
+		}
+		known = opened.Has
+	}
+	if *tagged != "-" {
+		tagFile, err := os.Open(*tagged)
+		if err != nil {
+			return err
+		}
+		defer tagFile.Close()
+		input = tagFile
+	}
+	names, err := tags.Read(input)
+	if err != nil {
+		return err
+	}
+
+	printed := bufio.NewWriter(output)
+	for _, finding := range rules.Check(names, rules.Language(*language), settings, known) {
+		fmt.Fprintf(printed, "%s:%d: warning: %s [%s]\n", *file, finding.Line, finding.Text,
+			finding.Rule)
+	}
+	return printed.Flush()
 }
 
 // splitNames prints the words of each name of input.

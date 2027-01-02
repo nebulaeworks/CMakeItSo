@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Kind says what a name names, where that changes how it is split.
@@ -22,7 +23,8 @@ const (
 // Affixes is what is removed from the names of one kind before they are split.
 type Affixes struct {
 	// Prefixes and Suffixes are the ones that the case style of the kind requires, such
-	// as m_ and _M. They are matched as they are written.
+	// as m_ and _M. They are matched as they are written, and only where a word ends or
+	// starts: the prefix k is removed from kSize, but not from key.
 	Prefixes, Suffixes []string
 	// Modules are the module prefixes, such as hal or MadNet. They are matched as words,
 	// so hal is removed from halInit, HAL_INIT and HALInit.
@@ -31,8 +33,8 @@ type Affixes struct {
 
 // Words returns the words of name, in small letters.
 func Words(name string, kind Kind, affixes Affixes) []string {
-	name = trimLongest(name, affixes.Prefixes, strings.CutPrefix)
-	name = trimLongest(name, affixes.Suffixes, strings.CutSuffix)
+	name = trimLongest(name, affixes.Prefixes, cutPrefixWord)
+	name = trimLongest(name, affixes.Suffixes, cutSuffixWord)
 	switch kind {
 	case TemplateParameter:
 		name = trimLongest(name, []string{"_T", "_V"}, strings.CutSuffix)
@@ -53,6 +55,20 @@ func Find(word string, known func(string) bool) (string, bool) {
 		return stem, true
 	}
 	return "", false
+}
+
+// cutPrefixWord is strings.CutPrefix for a prefix that a word starts after.
+func cutPrefixWord(name, prefix string) (string, bool) {
+	rest, found := strings.CutPrefix(name, prefix)
+	first, _ := utf8.DecodeRuneInString(rest)
+	return rest, found && (strings.HasSuffix(prefix, "_") || !unicode.IsLower(first))
+}
+
+// cutSuffixWord is strings.CutSuffix for a suffix that is a word of its own.
+func cutSuffixWord(name, suffix string) (string, bool) {
+	rest, found := strings.CutSuffix(name, suffix)
+	first, _ := utf8.DecodeRuneInString(suffix)
+	return rest, found && !unicode.IsLower(first)
 }
 
 // trimLongest removes the longest of affixes that name has and that leaves something.

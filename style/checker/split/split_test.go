@@ -9,6 +9,7 @@ func TestWords(t *testing.T) {
 	member := Affixes{Prefixes: []string{"m", "m_"}, Suffixes: []string{"_"}}
 	macro := Affixes{Suffixes: []string{"_M"}}
 	modules := Affixes{Modules: []string{"mad", "HAL_", "MadNet"}}
+	letters := Affixes{Prefixes: []string{"k"}, Suffixes: []string{"t"}}
 	tests := []struct {
 		name    string
 		kind    Kind
@@ -20,6 +21,12 @@ func TestWords(t *testing.T) {
 		{name: "BUFFER_SIZE_M", affixes: macro, words: "buffer size"},
 		{name: "frame_count", affixes: member, words: "frame count"},
 		{name: "_M", affixes: macro, words: "m"},
+		// only where a word ends or starts,
+		{name: "kMaxSize", affixes: letters, words: "max size"},
+		{name: "k2Size", affixes: letters, words: "size"},
+		{name: "key", affixes: letters, words: "key"},
+		{name: "count", affixes: letters, words: "count"},
+		{name: "framePtr", affixes: Affixes{Suffixes: []string{"Ptr"}}, words: "frame"},
 		// module prefixes,
 		{name: "mad_clock_init", affixes: modules, words: "clock init"},
 		{name: "MadClock", affixes: modules, words: "clock"},

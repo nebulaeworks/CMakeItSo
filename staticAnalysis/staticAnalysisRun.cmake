@@ -144,6 +144,37 @@ function(check_format)
     file(WRITE "${RESULT}" "${FINDINGS}")
 endfunction()
 
+# Has ctags list the names in SOURCE, and the style checker, CHECKER, hold them to the
+# rules, with the words of the index WORDS, if there is one, and NAME_SETTINGS. The report
+# gives each finding its level.
+function(check_names)
+    # A .h file is C++ to ctags unless it is told otherwise.
+    set(MAP_ARGS)
+    if(LANGUAGE STREQUAL "C")
+        set(MAP_ARGS --map-C++=-.h --map-C=+.h)
+    endif()
+    set(WORD_ARGS)
+    if(NOT "${WORDS}" STREQUAL "")
+        set(WORD_ARGS --words "${WORDS}")
+    endif()
+    # Also the kinds that ctags leaves out: locals, prototypes, externs, parameters, those
+    # of macros and of templates.
+    execute_process(
+        COMMAND "${TOOL}" --options=NONE -o - --sort=no --output-format=json
+                ${MAP_ARGS} --kinds-C=+lpxzD --kinds-C++=+lpxzDZ --fields=+na "${SOURCE}"
+        COMMAND "${CHECKER}" check --file "${SOURCE}" --language ${LANGUAGE} --tags -
+                --settings "${NAME_SETTINGS}" ${WORD_ARGS}
+        RESULTS_VARIABLE STATUSES
+        OUTPUT_VARIABLE FINDINGS
+        ERROR_VARIABLE ERRORS)
+    if(NOT STATUSES STREQUAL "0;0")
+        # Of ctags and of the checker.
+        string(REPLACE ";" " and " STATUSES "${STATUSES}")
+        describe_failure(FINDINGS "${STATUSES}" "${ERRORS}")
+    endif()
+    file(WRITE "${RESULT}" "${FINDINGS}")
+endfunction()
+
 function(check_compiler)
     read_compile_command(COMPILE_ARGS COMPILE_DIRECTORY)
     write_depfile()
@@ -1081,6 +1112,114 @@ function(is_include_guard OUT_VAR FILE NUMBER NAME)
     endforeach()
 endfunction()
 
+# Sets IS_NAME to whether the finding that START begins is one of the style checker about a
+# name, and then NAME_RULE, NAME_LABEL, NAME_PATH, NAME_PLACE, NAME_SUBJECT, by which two
+# of them on a line are told apart, and NAME_LANGUAGE.
+macro(read_name_finding)
+    set(IS_NAME FALSE)
+    if(IS_NAMES_RESULT AND START MATCHES "\\[(unknown-word|single-letter|case-style)\\]$")
+        set(NAME_LABEL "${CMAKE_MATCH_1}")
+        set(IS_NAME TRUE)
+        string(TOUPPER "${NAME_LABEL}" NAME_RULE)
+        string(REPLACE "-" "_" NAME_RULE "${NAME_RULE}")
+        string(REGEX MATCH "${FINDING_START}" IGNORED "${START}")
+        set(NAME_PATH "${CMAKE_MATCH_1}")
+        set(NAME_PLACE "${NAME_PATH}:${CMAKE_MATCH_2}")
+        set(NAME_SUBJECT "${CMAKE_MATCH_5}")
+        # What clang-tidy says about the same namespace is the same finding.
+        if(NAME_SUBJECT MATCHES "^namespace ([^ ]+) ")
+            set(NAME_SUBJECT "${CMAKE_MATCH_1}")
+        endif()
+        # Only a header needs what the C sources include, which is read once.
+        if(NAME_PATH MATCHES "[.]h$" AND NOT HAS_C_INCLUDES)
+            find_c_includes(C_INCLUDES)
+            set(HAS_C_INCLUDES TRUE)
+        endif()
+        cmake_path(ABSOLUTE_PATH NAME_PATH BASE_DIRECTORY "${SOURCE_DIR}" NORMALIZE
+            OUTPUT_VARIABLE WHOLE_NAME_PATH)
+        _style_find_language(NAME_LANGUAGE "${WHOLE_NAME_PATH}" "${C_INCLUDES}")
+    endif()
+endmacro()
+
+# What find_level() sets, for a finding about a name.
+macro(find_name_level)
+    string(SHA1 LEVEL_KEY "${NAME_RULE}|${NAME_PATH}")
+    if(NOT DEFINED "NAME_LEVEL_AT_${LEVEL_KEY}")
+        _style_find_level(IS ${NAME_RULE} ${NAME_LANGUAGE} "${NAME_PATH}")
+        set("NAME_LEVEL_AT_${LEVEL_KEY}" "${IS_LEVEL}")
+        set("NAME_WHY_AT_${LEVEL_KEY}" "${IS_WHY}")
+        set("NAME_INSTEAD_AT_${LEVEL_KEY}" "${IS_INSTEAD}")
+    endif()
+    set(FOUND_SIDE style)
+    set(FOUND_LEVEL "${NAME_LEVEL_AT_${LEVEL_KEY}}")
+    set(FOUND_LABEL ${NAME_LABEL})
+    set(FOUND_RULE ${NAME_RULE})
+    set(FOUND_WHY "${NAME_WHY_AT_${LEVEL_KEY}}")
+    set(FOUND_INSTEAD "${NAME_INSTEAD_AT_${LEVEL_KEY}}")
+    set(FOUND_MERGE "${NAME_SUBJECT}")
+    set(TAGS style-checker)
+endmacro()
+
+# A word that no list has is one finding, however many names and files have it. Leaves
+# the first of the strictest in MERGED, and has it name the other files, so that a commit
+# of any of them counts it. Those that are accepted stay as they are.
+macro(group_unknown_words)
+    set(UNKNOWN_WORDS)
+    foreach(ID IN LISTS MERGED)
+        if(NOT "${MERGED_${ID}_RULE}" STREQUAL "UNKNOWN_WORD")
+            continue()
+        endif()
+        set(ENTRY_SIDE style)
+        set(CHECK_NAMES "${MERGED_${ID}_LABEL}" ${MERGED_${ID}_TAGS})
+        set(PLACE "${MERGED_${ID}_PLACE}")
+        match_review()
+        if(IS_REVIEWED AND "${MERGED_${ID}_LEVEL}" STREQUAL "WARN")
+            continue()
+        endif()
+        string(REGEX MATCH "^'([^']*)'" IGNORED "${MERGED_${ID}_TEXT}")
+        string(SHA1 WORD "${CMAKE_MATCH_1}")
+        # An entry for one at FAIL is refused, which only that one says.
+        set(ORDER_KEY "${MERGED_${ID}_RANK}")
+        if(IS_REVIEWED)
+            string(APPEND ORDER_KEY 1)
+        else()
+            string(APPEND ORDER_KEY 0)
+        endif()
+        if(NOT WORD IN_LIST UNKNOWN_WORDS)
+            list(APPEND UNKNOWN_WORDS ${WORD})
+            set(WORD_IDS_${WORD} ${ID})
+            set(WORD_BEST_${WORD} ${ID})
+            set(WORD_KEY_${WORD} ${ORDER_KEY})
+        else()
+            list(APPEND WORD_IDS_${WORD} ${ID})
+            if(ORDER_KEY GREATER WORD_KEY_${WORD})
+                set(WORD_BEST_${WORD} ${ID})
+                set(WORD_KEY_${WORD} ${ORDER_KEY})
+            endif()
+        endif()
+    endforeach()
+    foreach(WORD IN LISTS UNKNOWN_WORDS)
+        set(BEST ${WORD_BEST_${WORD}})
+        string(REGEX REPLACE ":[0-9]+$" "" BEST_FILE "${MERGED_${BEST}_PLACE}")
+        set(OTHER_FILES)
+        foreach(ID IN LISTS WORD_IDS_${WORD})
+            if(ID STREQUAL BEST)
+                continue()
+            endif()
+            string(REGEX REPLACE ":[0-9]+$" "" FILE_OF_ID "${MERGED_${ID}_PLACE}")
+            if(NOT FILE_OF_ID STREQUAL BEST_FILE)
+                list(APPEND OTHER_FILES "${FILE_OF_ID}")
+            endif()
+            list(REMOVE_ITEM MERGED ${ID})
+        endforeach()
+        if(OTHER_FILES)
+            list(REMOVE_DUPLICATES OTHER_FILES)
+            list(JOIN OTHER_FILES ", " OTHER_FILES)
+            string(APPEND MERGED_${BEST}_TEXT " (also in ${OTHER_FILES})")
+        endif()
+    endforeach()
+endmacro()
+
 # Sets OUT_VAR to whether the finding of a check of case styles, about NAME, a KIND such as
 # function, at line NUMBER of the file at PATH, relative to the project, is one to report.
 # The check is the one of CASE_LANGUAGE.
@@ -1768,6 +1907,7 @@ endmacro()
 macro(finish_finding)
     # Before it counts as seen, as a check of the other language may say the same.
     read_case_finding()
+    read_name_finding()
     if(IS_CASE)
         # clang-tidy's file can have the same check, which has no level.
         string(SHA1 HASH "case|${KEY}")
@@ -1808,6 +1948,9 @@ macro(finish_finding)
             set(FILE "${CASE_PATH}")
             set(PLACE "${CASE_PLACE}")
             find_case_level()
+        elseif(IS_NAME)
+            set(PLACE "${NAME_PLACE}")
+            find_name_level()
         elseif(BEHAVIOUR)
             if(MESSAGE MATCHES "frame-larger-than=?\\]$" AND PLACE MATCHES "^(.*):([0-9]+)$")
                 set(PLACE_PATH "${CMAKE_MATCH_1}")
@@ -1923,6 +2066,10 @@ function(report)
         if(RESULT_FILE MATCHES "/static-analysis/case-(c|cxx)/")
             string(TOUPPER "${CMAKE_MATCH_1}" CASE_LANGUAGE)
         endif()
+        set(IS_NAMES_RESULT FALSE)
+        if(RESULT_FILE MATCHES "/static-analysis/names/")
+            set(IS_NAMES_RESULT TRUE)
+        endif()
         # Cppcheck's names don't say whose they are.
         set(TOOL_OF_FILE "")
         if(RESULT_FILE STREQUAL "${BUILD_DIR}/static-analysis/cppcheck.txt")
@@ -1954,6 +2101,7 @@ function(report)
     endforeach()
     # What isn't merged is the same in the report file as on the screen.
     set(REPORT_FINDINGS "${FINDINGS}")
+    group_unknown_words()
     write_collected()
     # What the tests show, with behaviour policies and check-full.
     if(TESTS_DIR)
@@ -2058,6 +2206,8 @@ elseif(CHECK STREQUAL "compiler")
     check_compiler()
 elseif(CHECK MATCHES "^(tidy-(quick|full|unlimited)|case-(c|cxx))$")
     check_tidy()
+elseif(CHECK STREQUAL "names")
+    check_names()
 elseif(CHECK STREQUAL "flawfinder")
     check_flawfinder()
 elseif(CHECK STREQUAL "metrics")

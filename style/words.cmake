@@ -1,5 +1,6 @@
 # Gets the words that the style checker looks names up in, and has the checker index them.
-# style.cmake includes this, and calls _style_words() where a rule needs words.
+# style.cmake includes this, and calls _style_words() where a rule needs words, once
+# add_static_analysis() has said where the configuration directory is.
 #
 # The words are the word file of LanguageTool's English tagger, which is downloaded into
 # the build directory, then CMakeItSo's own in words/, then those in style_words.txt in

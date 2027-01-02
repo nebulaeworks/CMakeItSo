@@ -336,6 +336,7 @@ function(add_static_analysis)
     endif()
     set(CASE_CONFIG_C "")
     set(CASE_CONFIG_CXX "")
+    set(STYLE_CHECKS_NAMES FALSE)
     if(HAS_STYLE)
         # style.cmake writes the policies there once all of the project has been read.
         set(STYLE_SETTINGS "${RESULTS_DIR}/style/report.cmake")
@@ -372,6 +373,7 @@ function(add_static_analysis)
                     "${RESULTS_DIR}/style/${NAME}" "${DIRS}")
             endif()
         endforeach()
+        _style_prepare_names("${RESULTS_DIR}/style")
     endif()
     _add_policy_dependency(TIDY_QUICK_DEPENDS ${HAS_POLICIES} tidy-quick "${TIDY_QUICK_ARGS}")
     _add_policy_dependency(TIDY_FULL_DEPENDS ${HAS_POLICIES} tidy-full "${TIDY_FULL_ARGS}")
@@ -385,7 +387,7 @@ function(add_static_analysis)
     set(FULL_RESULTS)
     set(METRICS_RESULTS)
     # Both checks have these, but what builds only the objects mustn't wait for them.
-    set(CASE_RESULTS)
+    set(STYLE_RESULTS)
     set(CHECKED_FILES)
     foreach(DIR IN LISTS ANALYSIS_SOURCE_DIRS ANALYSIS_FULL_SOURCE_DIRS)
         set(DIR_PATH "${PROJECT_SOURCE_DIR}/${DIR}")
@@ -407,11 +409,28 @@ function(add_static_analysis)
             if(CASE_CONFIG_${LANGUAGE})
                 string(TOLOWER "case-${LANGUAGE}" CASE_CHECK)
                 foreach(FILE IN LISTS ${LANGUAGE}_SOURCES)
-                    _add_file_check(CASE_RESULTS ${CASE_CHECK} "${CLANG_TIDY_EXECUTABLE}"
+                    _add_file_check(STYLE_RESULTS ${CASE_CHECK} "${CLANG_TIDY_EXECUTABLE}"
                         "${FILE}" COMPILED CONFIG "${CASE_CONFIG_${LANGUAGE}}")
                 endforeach()
             endif()
         endforeach()
+        # The names of a file are all in it, so nothing that it includes matters.
+        if(STYLE_CHECKS_NAMES)
+            foreach(FILE IN LISTS HEADERS C_SOURCES CXX_SOURCES)
+                set(LANGUAGE CXX)
+                if(FILE MATCHES "[.]c$" OR (FILE MATCHES "[.]h$" AND NOT CMAKE_CXX_COMPILER_LOADED))
+                    set(LANGUAGE C)
+                elseif(FILE MATCHES "[.]h$")
+                    set(LANGUAGE H)
+                endif()
+                # STYLE_WORDS isn't quoted below, as it is empty where no rule needs words.
+                _add_file_check(STYLE_RESULTS names "${STYLE_CTAGS}" "${FILE}"
+                    ARGS "-DCHECKER=${STYLE_CHECKER}" "-DWORDS=${STYLE_WORDS}"
+                         "-DNAME_SETTINGS=${STYLE_NAME_SETTINGS_${LANGUAGE}}"
+                         -DLANGUAGE=${LANGUAGE}
+                    DEPENDS "${STYLE_CHECKER}" ${STYLE_WORDS} "${STYLE_NAME_SETTINGS_${LANGUAGE}}")
+            endforeach()
+        endif()
         # Without policies, clang-tidy says what there is to say about C++.
         if(HAS_POLICIES)
             # C++ tests take long to compile, so check-quick leaves them out.
@@ -563,7 +582,7 @@ function(add_static_analysis)
     set(FIND_UNUSED_REVIEWS_full ON)
     foreach(KIND quick full)
         string(TOUPPER ${KIND} KIND_UPPER)
-        set(RESULTS ${SHARED_RESULTS} ${CASE_RESULTS} ${${KIND_UPPER}_RESULTS})
+        set(RESULTS ${SHARED_RESULTS} ${STYLE_RESULTS} ${${KIND_UPPER}_RESULTS})
         set(ONLY_HERE)
         if("${KIND}" STREQUAL "quick")
             set(ONLY_HERE ${REPORT_ONLY_QUICK})
