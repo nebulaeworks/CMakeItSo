@@ -1,0 +1,14 @@
+HTTP	HTTP	NNP
+Mark	Mark	NNP
+can	can	MD
+conn	conn	VB
+conn	conn	VBP
+dance	dance	NN
+dance	dance	VB
+dance	dance	VBP
+dances	dance	NNS
+dances	dance	VBZ
+mark	mark	NN
+mark	mark	VB
+mark	mark	NNP
+zebra	zebra	NN

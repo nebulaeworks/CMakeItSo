@@ -1,0 +1,315 @@
+# The verbs that count as verbs: a function name may start with one. The verbs of the word
+# file don't count, unless they are here. Each line is <word> <kind>, as in a project's
+# style_words.txt.
+
+# Access
+get verb
+set verb
+
+# Find
+find verb
+search verb
+locate verb
+lookup verb
+select verb
+query verb
+identify verb
+
+# Create
+make verb
+create verb
+build verb
+construct verb
+generate verb
+spawn verb
+compose verb
+
+# Destroy
+destroy verb
+delete verb
+free verb
+release verb
+dispose verb
+
+# Memory and size
+alloc verb
+allocate verb
+dealloc verb
+deallocate verb
+realloc verb
+reallocate verb
+reserve verb
+acquire verb
+resize verb
+grow verb
+shrink verb
+
+# Lifecycle
+init verb
+initialise verb
+initialize verb
+deinit verb
+open verb
+close verb
+reset verb
+start verb
+stop verb
+restart verb
+run verb
+shut verb
+finish verb
+abort verb
+cancel verb
+pause verb
+resume verb
+suspend verb
+complete verb
+
+# Add
+add verb
+append verb
+prepend verb
+insert verb
+push verb
+attach verb
+register verb
+
+# Remove
+remove verb
+erase verb
+drop verb
+discard verb
+clear verb
+pop verb
+detach verb
+unregister verb
+trim verb
+
+# Change
+update verb
+modify verb
+change verb
+replace verb
+swap verb
+rename verb
+apply verb
+toggle verb
+increment verb
+decrement verb
+advance verb
+rotate verb
+shift verb
+scale verb
+clamp verb
+round verb
+
+# Move and copy
+move verb
+copy verb
+clone verb
+duplicate verb
+place verb
+
+# Combine and split
+merge verb
+join verb
+combine verb
+concatenate verb
+split verb
+partition verb
+pack verb
+unpack verb
+group verb
+filter verb
+
+# Order
+sort verb
+reverse verb
+shuffle verb
+order verb
+
+# Input and output
+read verb
+write verb
+load verb
+store verb
+save verb
+fetch verb
+flush verb
+print verb
+dump verb
+format verb
+log verb
+list verb
+
+# Messages and events
+send verb
+receive verb
+connect verb
+disconnect verb
+accept verb
+listen verb
+bind verb
+post verb
+publish verb
+subscribe verb
+unsubscribe verb
+notify verb
+broadcast verb
+emit verb
+raise verb
+signal verb
+
+# Convert
+convert verb
+parse verb
+encode verb
+decode verb
+serialise verb
+serialize verb
+deserialise verb
+deserialize verb
+compress verb
+decompress verb
+expand verb
+encrypt verb
+decrypt verb
+escape verb
+unescape verb
+normalise verb
+normalize verb
+hash verb
+compile verb
+
+# Calculate
+compute verb
+calculate verb
+count verb
+measure verb
+estimate verb
+sum verb
+compare verb
+resolve verb
+evaluate verb
+derive verb
+rate verb
+
+# Check
+check verb
+validate verb
+verify verb
+test verb
+assert verb
+ensure verb
+require verb
+expect verb
+match verb
+
+# Run other work
+execute verb
+invoke verb
+call verb
+dispatch verb
+schedule verb
+submit verb
+retry verb
+try verb
+wait verb
+sleep verb
+yield verb
+poll verb
+use verb
+
+# Traverse
+visit verb
+iterate verb
+walk verb
+traverse verb
+skip verb
+step verb
+seek verb
+
+# Concurrency and state
+lock verb
+unlock verb
+commit verb
+rollback verb
+sync verb
+synchronise verb
+synchronize verb
+refresh verb
+invalidate verb
+
+# Queues and caches
+enqueue verb
+dequeue verb
+queue verb
+cache verb
+prefetch verb
+map verb
+unmap verb
+
+# Control and display
+enable verb
+disable verb
+configure verb
+install verb
+uninstall verb
+mount verb
+unmount verb
+show verb
+hide verb
+draw verb
+render verb
+play verb
+record verb
+mute verb
+unmute verb
+turn verb
+
+# Diagnose
+debug verb
+trace verb
+mark verb
+watch verb
+
+# Give and take
+take verb
+put verb
+give verb
+hand verb
+pass verb
+let verb
+
+# Keep
+keep verb
+forget verb
+lose verb
+restore verb
+capture verb
+collect verb
+
+# Talk
+ask verb
+tell verb
+reply verb
+hear verb
+describe verb
+report verb
+note verb
+notice verb
+
+# Observe
+observe verb
+examine verb
+look verb
+review verb
+follow verb
+learn verb
+miss verb
+
+# Decide
+choose verb
+pick verb
+reject verb
+settle verb

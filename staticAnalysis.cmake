@@ -340,6 +340,8 @@ function(add_static_analysis)
         # style.cmake writes the policies there once all of the project has been read.
         set(STYLE_SETTINGS "${RESULTS_DIR}/style/report.cmake")
         _policies_set(style SETTINGS_FILE "${STYLE_SETTINGS}")
+        # For the project's words, which style.cmake reads then too.
+        _policies_set(style CONFIG_DIR "${CONFIG_DIR}")
         list(APPEND REPORT_ARGS "-DSTYLE=${STYLE_SETTINGS}"
             "-DSTYLE_ACCEPTED=${CONFIG_DIR}/style_accepted.txt")
 

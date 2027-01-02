@@ -1,0 +1,125 @@
+# Words of code that the word file lacks, or reads in another way. Listing a word says what
+# kind of word it is, not that it is a good one.
+
+# Singular and plural
+addr noun
+addrs plural
+adc noun
+adcs plural
+api noun
+apis plural
+arg noun
+args plural
+attr noun
+attrs plural
+bitmask noun
+bitmasks plural
+bool noun
+bools plural
+buf noun
+bufs plural
+cb noun
+cbs plural
+cfg noun
+cfgs plural
+cmd noun
+cmds plural
+cnt noun
+cnts plural
+ctx noun
+ctxs plural
+deque noun
+deques plural
+dst noun
+dsts plural
+enum noun
+enums plural
+expr noun
+exprs plural
+fifo noun
+fifos plural
+filepath noun
+filepaths plural
+func noun
+funcs plural
+gpio noun
+gpios plural
+ident noun
+idents plural
+idx noun
+idxs plural
+iface noun
+ifaces plural
+impl noun
+impls plural
+irq noun
+irqs plural
+isr noun
+isrs plural
+iterator noun
+iterators plural
+len noun
+lens plural
+lifo noun
+lifos plural
+mutex noun
+mutexes plural
+num noun
+nums plural
+param noun
+params plural
+pathname noun
+pathnames plural
+proc noun
+procs plural
+ptr noun
+ptrs plural
+sem noun
+sems plural
+sig noun
+sigs plural
+stmt noun
+stmts plural
+tmp noun
+tmps plural
+uart noun
+uarts plural
+uri noun
+uris plural
+url noun
+urls plural
+val noun
+vals plural
+
+# Singular only
+bytecode noun
+crc noun
+dma noun
+pos noun
+pwm noun
+rx noun
+tx noun
+
+# Only the plural is missing
+clks plural
+decls plural
+dirs plural
+elems plural
+fns plural
+ints plural
+objs plural
+pkgs plural
+reqs plural
+resps plural
+
+# These name values, and the word file has no noun reading for them
+expected noun
+previous noun
+remaining noun
+written noun
+
+# The word file has these as verbs
+!err noun
+!errs plural
+!conn noun
+!conns plural

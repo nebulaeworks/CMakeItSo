@@ -1,0 +1,33 @@
+# Technical words, most of which end in a number or are units. crc is with the programming
+# words.
+
+u8 noun
+u16 noun
+u32 noun
+u64 noun
+i8 noun
+i16 noun
+i32 noun
+i64 noun
+f32 noun
+f64 noun
+x86 noun
+utf8 noun
+utf16 noun
+ns noun
+us noun
+ms noun
+hz noun
+khz noun
+mhz noun
+
+# The words that a name is never split inside
+i2c noun
+i2cs plural
+i2s noun
+ipv4 noun
+ipv4s plural
+ipv6 noun
+ipv6s plural
+2d adjective
+3d adjective

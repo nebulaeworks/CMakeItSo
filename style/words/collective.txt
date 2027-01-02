@@ -1,0 +1,41 @@
+# Singular words that stand for many, so a container may be named with one, as in
+# event_queue. block, chunk and page are left out, as they more often name one thing.
+
+array collective
+backlog collective
+bag collective
+batch collective
+buffer collective
+cache collective
+catalogue collective
+chain collective
+collection collective
+deque collective
+dictionary collective
+fifo collective
+graph collective
+group collective
+heap collective
+history collective
+inventory collective
+lifo collective
+list collective
+log collective
+map collective
+matrix collective
+metadata collective
+pipeline collective
+pool collective
+queue collective
+range collective
+registry collective
+ring collective
+sequence collective
+set collective
+span collective
+stack collective
+stream collective
+table collective
+tree collective
+vector collective
+window collective

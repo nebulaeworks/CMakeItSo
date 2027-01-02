@@ -21,6 +21,16 @@
 # own, in style/checker/. Where one of them is above OFF, configuring builds it, which
 # needs Go. -DSTYLE_CHECKER_EXECUTABLE=<path> names a built one to use instead.
 #
+# The rules for names also need words. Where one of them is above OFF, configuring
+# downloads the word file of LanguageTool's English tagger and indexes it, with
+# CMakeItSo's words in style/words/ and the project's own. Those go in style_words.txt, in
+# the configuration directory of add_static_analysis():
+#
+#   <word> <kind>     noun, plural, verb, adjective or collective
+#   !<word> <kind>    instead of what the word was before
+#
+# -DSTYLE_TAGGER_FILE=<path> names a copy of the word file, to configure without a network.
+#
 # style_preset() sets the levels and the ways of writing names that are listed in
 # style/presets/<name>_preset.cmake. Without a preset, everything is OFF that the project
 # doesn't set, but formatting.
@@ -52,6 +62,7 @@ option(STYLE_ENFORCE "Enforce the project's style policies" ON)
 
 include("${CMAKE_CURRENT_LIST_DIR}/common/policies.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/style/checker.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/style/words.cmake")
 
 set(_STYLE_RULES BOOL_NAME QUERY_NAME ACCESSOR_NAME VERB_FIRST CONVERSION_NAME NOUN_NAME
     PLURAL_NAME ENUM_NAME TEMPLATE_PARAMETER_NAME SINGLE_LETTER UNKNOWN_WORD CASE_STYLE
@@ -578,13 +589,26 @@ function(_style_finish)
     # Every rule but these two is about a name or a comment, which the checker reads.
     set(CHECKER_RULES ${_STYLE_RULES})
     list(REMOVE_ITEM CHECKER_RULES CASE_STYLE FORMAT)
+    # Those that look words up.
+    set(WORD_RULES BOOL_NAME QUERY_NAME ACCESSOR_NAME VERB_FIRST CONVERSION_NAME NOUN_NAME
+        PLURAL_NAME ENUM_NAME UNKNOWN_WORD)
+    set(NEEDS_CHECKER FALSE)
+    set(NEEDS_WORDS FALSE)
     foreach(RULE_NAME IN LISTS CHECKER_RULES)
         foreach(LANGUAGE IN LISTS _STYLE_LANGUAGES)
             _style_wants_rule(WANTED ${RULE_NAME} ${LANGUAGE})
             if(WANTED)
-                _style_checker()
-                return()
+                set(NEEDS_CHECKER TRUE)
+                if(RULE_NAME IN_LIST WORD_RULES)
+                    set(NEEDS_WORDS TRUE)
+                endif()
             endif()
         endforeach()
     endforeach()
+    if(NEEDS_CHECKER)
+        _style_checker()
+    endif()
+    if(NEEDS_WORDS)
+        _style_words()
+    endif()
 endfunction()

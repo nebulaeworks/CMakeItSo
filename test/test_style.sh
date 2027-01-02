@@ -22,6 +22,9 @@ export CMAKEITSO_JOBS=2
     exit 1
 # What configuring is given. A change can empty it, to have the checker built.
 checker="-DSTYLE_CHECKER_EXECUTABLE='$work/checker'"
+# And a word file of a few words, so that nothing is downloaded. A change can empty it too.
+tagger=$test_dir/fixtures/style-tagger.txt
+words="-DSTYLE_TAGGER_FILE='$tagger'"
 
 # A change can replace it, to run a check. It ends as the check does: pass without
 # findings, findings with some, and stuck if the check couldn't finish.
@@ -31,7 +34,7 @@ afterwards() { :; }
 run_steps() {
     [[ -e cmake ]] || ln -s "${test_dir%/*}" cmake
     know_compilers build/sanitized
-    if ! eval "cmake -G '$generator' -S . -B build $checker $args"; then
+    if ! eval "cmake -G '$generator' -S . -B build $checker $words $args"; then
         result=configure
         return
     fi
@@ -286,14 +289,80 @@ newer='run_check() {
     local source=cmake/style/checker files
     files=$(ls -R $source)
     touch before && cmake -S . -B build && [[ ! '$program' -nt before ]] &&
-    replace $source/main.go "usage: style-checker" "usage: newer style-checker" &&
+    replace $source/main.go "\"usage: \"" "\"newer usage: \"" &&
         cmake --build build --target kit &&
         # It exits with 2 where it prints how it is used.
-        [[ $('$program' 2>&1) == *"usage: newer"* ]] &&
+        [[ $('$program' 2>&1) == *"newer usage:"* ]] &&
         [[ $(ls -R $source) == "$files" ]]
 }'
 check "the checker: replaced only when its source changes, where nothing is written" pass "" \
     "$own && $copied && $newer"
+
+# ---- The words ---------------------------------------------------------------
+
+index=build/_deps/style-words/words.index
+unindexed='run_check() { [[ ! -e build/_deps/style-words ]]; }'
+# A place that can't be downloaded from, for where nothing may be.
+nowhere='-DSTYLE_TAGGER_URL=file:///no/words'
+# has <word> <pattern>: whether the index reads the word in this way.
+define_has="has() { grep -P \"^\$1\\t\" $index | grep -qF -- \"\$(printf '%b' \"\$2\")\"; }"
+
+# The tagger's words, with its verbs renamed, and CMakeItSo's own.
+merged="run_check() {
+    $define_has
+    has dance 'dance\tXVB' && has get 'get\tVB' && has queue 'queue\tNN:collective' &&
+        has conn 'conn\tNN' && ! has conn VB && has http 'HTTP\tNNP'
+}"
+check "words: from a named file, and CMakeItSo's own" pass "" "$merged"
+# The project's file is read when it is added, changed and removed, and a build after none
+# of those leaves the index as it is.
+projects="run_check() {
+    $define_has
+    ! has gizmo NN &&
+        printf '# ours\ngizmo noun\n' > conf/style_words.txt && cmake --build build --target kit &&
+        has gizmo 'gizmo\tNN' &&
+        printf '!dance adjective\n' > conf/style_words.txt && cmake --build build --target kit &&
+        ! has gizmo NN && has dance 'dance\tJJ' && ! has dance XVB &&
+        touch before && cmake -S . -B build && [[ ! $index -nt before ]] &&
+        rm conf/style_words.txt && cmake --build build --target kit &&
+        has dance 'dance\tXVB'
+}"
+check "words: the project's own, and again when they change" pass "" "$projects"
+others="run_check() {
+    $define_has
+    printf 'newt\tnewt\tNN\n' >> tagger.txt && cmake --build build --target kit &&
+        has newt 'newt\tNN' &&
+        printf 'gizmo noun\n' >> cmake/style/words/verbs.txt && cmake --build build --target kit &&
+        has gizmo 'gizmo\tNN' &&
+        printf 'doodad noun\n' > cmake/style/words/more.txt && cmake --build build --target kit &&
+        has doodad 'doodad\tNN'
+}"
+check "words: again when the named file or CMakeItSo's own change" pass "" \
+    "$copied && cp '$tagger' tagger.txt && words=\"-DSTYLE_TAGGER_FILE='\$PWD/tagger.txt'\" && $others"
+# A part of the file, as a download that failed can leave.
+part='mkdir -p build/_deps/style-words && echo part > build/_deps/style-words/english-tagger.txt'
+check "words: the hint again after a download that failed" configure "$nowhere" \
+    "words= && $part" "name a copy with -DSTYLE_TAGGER_FILE=<path>"
+check "words: the project's own, in another configuration directory" pass "" \
+    "mv conf settings && printf 'gizmo noun\n' > settings/style_words.txt &&
+        replace CMakeLists.txt 'SOURCE_DIRS include src' 'CONFIG_DIR settings
+    SOURCE_DIRS include src' && run_check() { grep -q ^gizmo $index; }"
+check "words: a bad line of the project's" configure "" \
+    "printf 'gizmo noun\ngizmo thing\n' > conf/style_words.txt" \
+    "/conf/style_words.txt:2: there is no kind thing"
+check "words: a named file that isn't there" configure "-DSTYLE_TAGGER_FILE=/no/words" "true" \
+    "STYLE_TAGGER_FILE is /no/words, and there is no such file"
+check "words: a downloaded file that is another one" configure \
+    "-DSTYLE_TAGGER_URL=file://'$tagger'" "words=" "file DOWNLOAD HASH mismatch"
+check "words: a download that fails" configure "$nowhere" "words=" \
+    "name a copy with -DSTYLE_TAGGER_FILE=<path>" "file DOWNLOAD cannot compute hash"
+check "words: not needed by the comment rules, or by those about letters and endings" pass \
+    "$nowhere" "words= && policies 'style_policy(GLOBAL MISSING_COMMENT WARN)' \
+        'style_policy(GLOBAL SINGLE_LETTER WARN)' \
+        'style_policy(GLOBAL TEMPLATE_PARAMETER_NAME WARN)' && $unindexed"
+check "words: needed by one rule for some files" configure "$nowhere" \
+    "words= && policies 'style_policy(PATHS src/* UNKNOWN_WORD WARN)'" \
+    "file DOWNLOAD cannot compute hash"
 
 # ---- Formatting --------------------------------------------------------------
 

@@ -1,0 +1,10 @@
+HTTP	HTTP	NNP
+conn	conn	VB
+conn	conn	VBP
+dance	dance	NN
+dance	dance	VB
+gets	get	VBZ
+label	label	NN
+scale	scale	NN
+scale	scale	VB
+value	value	NN
